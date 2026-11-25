@@ -646,7 +646,7 @@ const Checkout = () => {
   const isEmailValid = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test((formData.email || '').toString().trim());
 
   return (
-    <div className="min-h-screen bg-cream py-8 sm:py-12">
+    <div className="min-h-screen bg-cream py-6 sm:py-12 overflow-x-hidden">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="mb-6">
           <nav className="text-xs text-neutral-500 mb-2 flex items-center gap-1.5">
@@ -674,18 +674,18 @@ const Checkout = () => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
           {/* Left Column: Delivery & Customer Info */}
-          <div className="lg:col-span-7 space-y-6">
+          <div className="lg:col-span-7 min-w-0 space-y-6">
             {errorMsg && (
-              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium animate-shake">
+              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium animate-shake break-words">
                 {errorMsg}
               </div>
             )}
 
             {/* Contact Details Card */}
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-accent-100 shadow-sm space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-accent-100 shadow-sm space-y-4">
+              <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-neutral-100">
                 <h2 className="font-serif text-lg font-bold text-neutral-900">1. Contact Information</h2>
                 {!user && (
                   <span className="text-xs text-neutral-500">
@@ -699,21 +699,21 @@ const Checkout = () => {
 
               {/* Logged-In User Banner */}
               {user && (
-                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-between gap-3 text-xs text-emerald-900">
-                  <div className="flex items-center gap-2">
-                    <HiOutlineCheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
-                    <span>
-                      Signed in as <strong>{user.name}</strong> ({user.email}). Details auto-filled from your profile — you can edit anything below.
+                <div className="p-3 sm:p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 text-xs text-emerald-900 overflow-hidden">
+                  <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+                    <HiOutlineCheckCircle className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
+                    <span className="min-w-0 break-words leading-relaxed">
+                      Signed in as <strong className="break-words">{user.name}</strong> (<span className="break-all">{user.email}</span>). Details auto-filled from your profile — you can edit anything below.
                     </span>
                   </div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-200/60 text-emerald-800 px-2 py-0.5 rounded-full shrink-0">
+                  <span className="self-start sm:self-auto text-[10px] font-bold uppercase tracking-wider bg-emerald-200/60 text-emerald-800 px-2.5 py-0.5 rounded-full shrink-0 whitespace-nowrap">
                     Auto-Filled
                   </span>
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-bold text-neutral-700 mb-1">
                     Full Name <span className="text-red-500">*</span>
                   </label>
@@ -728,12 +728,12 @@ const Checkout = () => {
                   />
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
                     <label className="block text-xs font-bold text-neutral-700">
                       Mobile Number (Mandatory) <span className="text-red-500">*</span>
                     </label>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full transition-colors ${
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full transition-colors shrink-0 ${
                       isPhoneValid
                         ? 'bg-emerald-100 text-emerald-800'
                         : formData.phone.length > 0
@@ -774,12 +774,12 @@ const Checkout = () => {
                 </div>
 
                 {/* Option for 2nd Number */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
                     <label className="block text-xs font-bold text-neutral-700">
                       Alternate / 2nd Mobile Number (Optional)
                     </label>
-                    <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                    <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 shrink-0">
                       Backup Contact
                     </span>
                   </div>
@@ -800,12 +800,12 @@ const Checkout = () => {
                   </p>
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
                     <label className="block text-xs font-bold text-neutral-700">
                       Email Address (Mandatory) <span className="text-red-500">*</span>
                     </label>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full transition-colors ${
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full transition-colors shrink-0 ${
                       isEmailValid
                         ? 'bg-emerald-100 text-emerald-800'
                         : formData.email.length > 0
@@ -842,12 +842,12 @@ const Checkout = () => {
                 </div>
 
                 {/* Optional Customer GSTIN Box */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
                     <label className="block text-xs font-bold text-neutral-700">
                       GST Number / Business GSTIN (Optional)
                     </label>
-                    <span className="text-[10px] font-semibold text-accent-800 bg-accent-50 px-2 py-0.5 rounded-full border border-accent-200">
+                    <span className="text-[10px] font-semibold text-accent-800 bg-accent-50 px-2 py-0.5 rounded-full border border-accent-200 shrink-0">
                       B2B Tax Credit
                     </span>
                   </div>
@@ -872,8 +872,8 @@ const Checkout = () => {
             </div>
 
             {/* Shipping Address Card */}
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-accent-100 shadow-sm space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-accent-100 shadow-sm space-y-4">
+              <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-neutral-100">
                 <h2 className="font-serif text-lg font-bold text-neutral-900">
                   2. Delivery Address
                 </h2>
@@ -886,15 +886,15 @@ const Checkout = () => {
 
               {/* Saved Addresses Selector for Logged-in User */}
               {user && (
-                <div className="p-4 rounded-2xl bg-cream-light/80 border border-accent-200/80 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-cream-light/80 border border-accent-200/80 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-bold text-neutral-800 uppercase tracking-wider flex items-center gap-1.5">
                       <span>📍</span> Saved Addresses:
                     </span>
                     <button
                       type="button"
                       onClick={handleOpenAddAddress}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-primary hover:text-primary-dark transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-primary hover:text-primary-dark transition-colors cursor-pointer shrink-0"
                     >
                       <HiOutlinePlus className="w-3.5 h-3.5" />
                       <span>Add New</span>
@@ -1059,12 +1059,12 @@ const Checkout = () => {
             </div>
 
             {/* Payment Method Card */}
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-accent-100 shadow-sm space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+            <div className="bg-white rounded-3xl p-4 sm:p-8 border border-accent-100 shadow-sm space-y-4">
+              <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-neutral-100">
                 <h2 className="font-serif text-lg font-bold text-neutral-900">
                   3. Select Payment Method
                 </h2>
-                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 flex items-center gap-1">
+                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 flex items-center gap-1 shrink-0">
                   <HiOutlineShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                   100% Secure Checkout
                 </span>
@@ -1072,21 +1072,21 @@ const Checkout = () => {
 
               <div className="space-y-3">
                 {/* Option 1: Razorpay Instant Online Payment */}
-                <label className={`flex items-start justify-between p-4 rounded-2xl border-2 transition-all cursor-pointer ${
+                <label className={`flex items-start justify-between gap-3 p-3.5 sm:p-4 rounded-2xl border-2 transition-all cursor-pointer ${
                   formData.paymentMethod === 'razorpay'
                     ? 'border-primary bg-primary-50/40 shadow-xs ring-2 ring-primary/20'
                     : 'border-neutral-200 hover:border-accent-300 bg-white'
                 }`}>
-                  <div className="flex items-start gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
                     <input
                       type="radio"
                       name="paymentMethod"
                       value="razorpay"
                       checked={formData.paymentMethod === 'razorpay'}
                       onChange={handleChange}
-                      className="h-4 w-4 mt-1 text-primary focus:ring-primary cursor-pointer"
+                      className="h-4 w-4 mt-1 text-primary focus:ring-primary cursor-pointer shrink-0"
                     />
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <strong className="text-sm text-neutral-900 font-bold">
                           Online Payment (UPI, Cards, NetBanking, Wallets)
@@ -1122,11 +1122,11 @@ const Checkout = () => {
                   }`}
                 >
                   <label
-                    className={`flex items-start justify-between p-4 ${
+                    className={`flex items-start justify-between gap-3 p-3.5 sm:p-4 ${
                       isCodDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
                     }`}
                   >
-                    <div className="flex items-start gap-3">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
                       <input
                         type="radio"
                         name="paymentMethod"
@@ -1136,13 +1136,13 @@ const Checkout = () => {
                         onChange={(e) => {
                           if (!isCodDisabled) handleChange(e);
                         }}
-                        className={`h-4 w-4 mt-1 ${
+                        className={`h-4 w-4 mt-1 shrink-0 ${
                           isCodDisabled
                             ? 'text-neutral-400 cursor-not-allowed opacity-50'
                             : 'text-primary focus:ring-primary cursor-pointer'
                         }`}
                       />
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <strong
                             className={`text-sm font-bold block ${
@@ -1221,10 +1221,10 @@ const Checkout = () => {
           </div>
 
           {/* Right Column: Order Summary */}
-          <div className="lg:col-span-5 bg-white rounded-3xl p-6 sm:p-8 border border-accent-100 shadow-sm space-y-6 sticky top-24">
-            <h2 className="font-serif text-xl font-bold text-neutral-900 pb-3 border-b border-neutral-100 flex items-center justify-between">
+          <div className="lg:col-span-5 min-w-0 bg-white rounded-3xl p-4 sm:p-8 border border-accent-100 shadow-sm space-y-6 lg:sticky lg:top-24">
+            <h2 className="font-serif text-xl font-bold text-neutral-900 pb-3 border-b border-neutral-100 flex items-center justify-between gap-2">
               <span>Order Summary</span>
-              <span className="text-xs font-semibold text-accent-700 font-sans">
+              <span className="text-xs font-semibold text-accent-700 font-sans shrink-0">
                 {availableItems.length} {availableItems.length === 1 ? 'Design' : 'Designs'}
               </span>
             </h2>
@@ -1379,7 +1379,7 @@ const Checkout = () => {
             <button
               type="submit"
               disabled={submitting || !settingsLoaded}
-              className="w-full py-4 px-6 rounded-2xl bg-primary hover:bg-primary-light text-white font-bold text-sm flex items-center justify-center gap-2 shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="w-full py-3.5 sm:py-4 px-4 sm:px-6 rounded-2xl bg-primary hover:bg-primary-light text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 flex-wrap shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-center"
             >
               {submitting ? (
                 <>
