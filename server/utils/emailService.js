@@ -1376,7 +1376,10 @@ exports.sendOrderConfirmationEmail = async ({ order }) => {
     const deliveryRange = escapeHtml(order.expectedDeliveryDate || order.tracking?.estimatedDelivery || getExpectedDeliveryRange(order.createdAt || new Date()));
     const isPaid = order.paymentStatus === 'paid';
     const grandTotal = (Number(order.totalAmount) || 0) + (Number(order.shippingCharge) || 0);
-    const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+    const clientUrl = (process.env.CLIENT_URL || 'https://friends-collection.vercel.app')
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '');
     const trackUrl = `${clientUrl}/account?tab=track&orderId=${encodeURIComponent(effectiveOrderId)}`;
     const whatsappComplaintMsg = `Hi Friends Collections Support, I need assistance or want to raise a complaint regarding my Order #${effectiveOrderId}.\nCustomer: ${customer.name || ''}\nPhone: +91 ${customer.phone || ''}`;
     const whatsappComplaintUrl = `https://wa.me/919500757024?text=${encodeURIComponent(whatsappComplaintMsg)}`;

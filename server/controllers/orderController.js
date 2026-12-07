@@ -526,6 +526,16 @@ exports.placeOrder = async (req, res, next) => {
       await User.findByIdAndUpdate(req.user._id, { $set: { cart: [] } }).catch(() => {});
     }
 
+    // Automatically dispatch Order Confirmation + Official Tax Invoice PDF email (non-blocking)
+    try {
+      const { sendOrderConfirmationEmail } = require('../utils/emailService');
+      sendOrderConfirmationEmail({ order }).catch((mailErr) => {
+        console.error(`⚠️ Order confirmation email failed for COD order #${order.orderId}:`, mailErr?.message || mailErr);
+      });
+    } catch (mailErr) {
+      console.warn('Could not dispatch COD order confirmation email:', mailErr.message);
+    }
+
     const orderResponse = order.toObject();
     delete orderResponse.securityAudit;
     res.status(201).json(orderResponse);

@@ -234,6 +234,16 @@ async function finalizeOnlineOrderFromDraft({
     }
   }
 
+  // Automatically dispatch Order Confirmation + Official Tax Invoice PDF email (non-blocking)
+  try {
+    const { sendOrderConfirmationEmail } = require('../utils/emailService');
+    sendOrderConfirmationEmail({ order }).catch((mailErr) => {
+      console.error(`⚠️ Order confirmation email failed for Razorpay order #${order.orderId}:`, mailErr?.message || mailErr);
+    });
+  } catch (mailErr) {
+    console.warn('Could not dispatch Razorpay order confirmation email:', mailErr.message);
+  }
+
   return { ok: true, order };
 }
 

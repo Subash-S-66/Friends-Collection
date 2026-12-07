@@ -626,4 +626,16 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   assert.equal(stillWaitingS, null);
   assert.ok(stillWaitingL);
   assert.equal(stillWaitingL.notified, false);
+
+  // 13. Order confirmation & invoice PDF email succeeds cleanly for both Razorpay & COD orders (and splits comma CLIENT_URL)
+  const { sendOrderConfirmationEmail } = require('../utils/emailService');
+  const prevClientUrl = process.env.CLIENT_URL;
+  process.env.CLIENT_URL = 'https://friends-collection.vercel.app,https://preview.vercel.app';
+  const rzpOrderDoc = await Order.findOne({ 'paymentDetails.razorpayOrderId': pRzpOrderId });
+  const rzpEmailRes = await sendOrderConfirmationEmail({ order: rzpOrderDoc });
+  assert.equal(rzpEmailRes.success, true);
+
+  const codEmailRes = await sendOrderConfirmationEmail({ order: zeroGstOrder });
+  assert.equal(codEmailRes.success, true);
+  process.env.CLIENT_URL = prevClientUrl;
 });
