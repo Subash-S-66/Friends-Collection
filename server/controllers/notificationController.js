@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const NotificationSubscription = require('../models/NotificationSubscription');
 const Product = require('../models/Product');
-const { normalizeEmail, normalizePhone } = require('../utils/securityHelpers');
+const { normalizeEmail, normalizePhone, escapeRegex } = require('../utils/securityHelpers');
 const {
   sendBackInStockSubscriptionEmail,
   sendBackInStockAlertEmail
@@ -42,12 +42,15 @@ exports.subscribeBackInStock = async (req, res, next) => {
       size: String(size || '').trim()
     };
 
-    // Upsert subscription
+    const ciColor = variant.color ? new RegExp(`^${escapeRegex(variant.color)}$`, 'i') : '';
+    const ciSize = variant.size ? new RegExp(`^${escapeRegex(variant.size)}$`, 'i') : '';
+
+    // Upsert subscription (case-insensitive on color/size so "s" and "S" never duplicate)
     let subscription = await NotificationSubscription.findOne({
       email,
       product: product._id,
-      'variant.color': variant.color,
-      'variant.size': variant.size
+      'variant.color': ciColor,
+      'variant.size': ciSize
     });
 
     if (subscription) {
@@ -105,11 +108,13 @@ exports.checkSubscription = async (req, res, next) => {
       return res.json({ subscribed: false });
     }
 
+    const cleanColor = String(color || '').trim();
+    const cleanSize = String(size || '').trim();
     const subscription = await NotificationSubscription.findOne({
       email: email.toLowerCase(),
       product: productId,
-      'variant.color': String(color || '').trim(),
-      'variant.size': String(size || '').trim(),
+      'variant.color': cleanColor ? new RegExp(`^${escapeRegex(cleanColor)}$`, 'i') : '',
+      'variant.size': cleanSize ? new RegExp(`^${escapeRegex(cleanSize)}$`, 'i') : '',
       notified: false
     });
 
@@ -123,9 +128,9 @@ exports.checkSubscription = async (req, res, next) => {
 const activeRestockSubIds = new Set();
 const normVariantStr = (val) => String(val || '').trim().toLowerCase();
 
-const matchesVariantRule = (subColor, subSize, targetColor, targetSize) => {
-  return (!subColor || !targetColor || subColor === targetColor) &&
-         (!subSize || !targetSize || subSize === targetSize);
+const matchesSubscriptionVariant = (subColor, subSize, targetColor, targetSize) => {
+  return (!subColor || subColor === targetColor) &&
+         (!subSize || subSize === targetSize);
 };
 
 // Helper: Notify eligible pending waitlisted customers for a product or specific restocked variant(s)
@@ -164,7 +169,7 @@ exports.notifyWaitlistedCustomers = async (
         return (Number(product.stock) || 0) > 0;
       }
       return inStockVariants.some((v) =>
-        matchesVariantRule(subCol, subSz, normVariantStr(v.color), normVariantStr(v.size))
+        matchesSubscriptionVariant(subCol, subSz, normVariantStr(v.color), normVariantStr(v.size))
       );
     };
 
@@ -179,7 +184,8 @@ exports.notifyWaitlistedCustomers = async (
       const subSz = normVariantStr(sub.variant?.size);
 
       // If caller filtered explicitly by color/size (e.g. manual targeted notify)
-      if ((filterColor || filterSize) && !matchesVariantRule(subCol, subSz, filterColor, filterSize)) {
+      if ((filterColor && (!subCol || subCol !== filterColor)) ||
+          (filterSize && (!subSz || subSz !== filterSize))) {
         return false;
       }
 
@@ -194,7 +200,7 @@ exports.notifyWaitlistedCustomers = async (
         return Boolean(
           restockedList &&
             restockedList.some((rv) =>
-              matchesVariantRule(subCol, subSz, normVariantStr(rv.color), normVariantStr(rv.size))
+              matchesSubscriptionVariant(subCol, subSz, normVariantStr(rv.color), normVariantStr(rv.size))
             )
         );
       }

@@ -683,4 +683,76 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   const { generateInvoicePdf } = require('../utils/invoiceGenerator');
   const compactPdfBuf = await generateInvoicePdf(rzpOrderDoc);
   assert.ok(compactPdfBuf.length < 150 * 1024, `Expected compact PDF < 150KB, got ${compactPdfBuf.length} bytes`);
+
+  // 14. Strict per-size wishlist isolation from total stock = 0:
+  // Product starts with S=0, M=0 (stock=0). Shoppers wishlist S and M.
+  // Adding ONLY M=2 notifies ONLY M (NOT S!). Later adding ONLY S=2 notifies S!
+  const zeroAllDress = await Product.create({
+    title: 'Zero Stock Size Isolation Dress',
+    slug: 'zero-stock-size-isolation-dress',
+    description: 'Strict per-size restock test',
+    price: 1999,
+    images: ['https://example.com/isolation.jpg'],
+    category: umbCat._id,
+    gender: 'women',
+    stock: 0,
+    variants: [
+      { size: 'S', color: 'Maroon', stock: 0 },
+      { size: 'M', color: 'Maroon', stock: 0 }
+    ],
+    isActive: true
+  });
+
+  await ctx.request('/api/notifications/subscribe', {
+    method: 'POST',
+    body: { productId: zeroAllDress._id, color: 'Maroon', size: 'S', email: 'only.s@example.com', name: 'Only S' }
+  });
+  await ctx.request('/api/notifications/subscribe', {
+    method: 'POST',
+    body: { productId: zeroAllDress._id, color: 'Maroon', size: 'M', email: 'only.m@example.com', name: 'Only M' }
+  });
+
+  // Step A: Admin restocks ONLY M (0 -> 2), leaving S at 0 (total stock goes 0 -> 2)
+  const restockMOnly = await ctx.request(`/api/products/admin/${zeroAllDress._id}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: {
+      variants: JSON.stringify([
+        { size: 'S', color: 'Maroon', stock: 0 },
+        { size: 'M', color: 'Maroon', stock: 2 }
+      ])
+    }
+  });
+  assert.equal(restockMOnly.status, 200);
+
+  for (let i = 0; i < 20; i++) {
+    const mSub = await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'M' });
+    if (!mSub) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  assert.equal(await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'M' }), null);
+  const sSubStillPending = await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'S' });
+  assert.ok(sSubStillPending);
+  assert.equal(sSubStillPending.notified, false);
+
+  // Step B: Admin later restocks S (0 -> 2) -> now S gets notified cleanly
+  const restockSThen = await ctx.request(`/api/products/admin/${zeroAllDress._id}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: {
+      variants: JSON.stringify([
+        { size: 'S', color: 'Maroon', stock: 2 },
+        { size: 'M', color: 'Maroon', stock: 2 }
+      ])
+    }
+  });
+  assert.equal(restockSThen.status, 200);
+
+  for (let i = 0; i < 20; i++) {
+    const sSub = await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'S' });
+    if (!sSub) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'S' }), null);
 });
