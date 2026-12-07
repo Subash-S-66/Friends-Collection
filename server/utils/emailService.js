@@ -1553,15 +1553,34 @@ exports.sendOrderConfirmationEmail = async ({ order }) => {
       console.error(`⚠️ Could not attach PDF invoice to email for order #${effectiveOrderId}:`, pdfErr);
     }
 
-    const info = await mailClient.sendMail({
+    const baseMailOptions = {
       from: process.env.EMAIL_FROM || '"Friends Collections" <friends.collection06@gmail.com>',
       to,
       replyTo: getSupportReplyTo(),
       subject: `🛍️ Order Confirmed #${effectiveOrderId} - Friends Collections (Invoice Attached)`,
-      html,
-      attachments: [...getLogoAttachment(), ...pdfAttachment]
-    });
+      html
+    };
 
+    let info;
+    try {
+      info = await mailClient.sendMail({
+        ...baseMailOptions,
+        attachments: [...getLogoAttachment(), ...pdfAttachment]
+      });
+    } catch (sendWithPdfErr) {
+      if (pdfAttachment.length > 0) {
+        console.warn(`⚠️ [Order Email Retry] Sending #${effectiveOrderId} without PDF attachment after error:`, sendWithPdfErr?.message);
+        info = await mailClient.sendMail({
+          ...baseMailOptions,
+          subject: `🛍️ Order Confirmed #${effectiveOrderId} - Friends Collections`,
+          attachments: getLogoAttachment()
+        });
+      } else {
+        throw sendWithPdfErr;
+      }
+    }
+
+    console.log(`✅ [Order Confirmation Email] Delivered #${effectiveOrderId} (${pdfAttachment.length > 0 ? 'with PDF' : 'HTML'})`);
     return { success: true, messageId: info?.messageId };
   } catch (error) {
     console.error('❌ [Email Error] sendOrderConfirmationEmail:', error);

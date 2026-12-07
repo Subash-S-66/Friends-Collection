@@ -20,9 +20,9 @@ function getSmtpTransporter() {
     auth: { user, pass },
     disableFileAccess: true,
     disableUrlAccess: true,
-    connectionTimeout: 5000,
-    greetingTimeout: 4000,
-    socketTimeout: 6000
+    connectionTimeout: 6000,
+    greetingTimeout: 5000,
+    socketTimeout: 12000
   });
   return cachedTransporter;
 }

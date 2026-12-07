@@ -66,7 +66,7 @@ const securityConfig = {
   // Global Email Quota & Monitoring
   email: {
     dailyGlobalQuota: parsePositiveInt(process.env.EMAIL_DAILY_GLOBAL_QUOTA, 1500),
-    perRecipientHourlyLimit: parsePositiveInt(process.env.EMAIL_PER_RECIPIENT_HOURLY_LIMIT, 8)
+    perRecipientHourlyLimit: parsePositiveInt(process.env.EMAIL_PER_RECIPIENT_HOURLY_LIMIT, 25)
   },
 
   // Guest Checkout & COD Protection

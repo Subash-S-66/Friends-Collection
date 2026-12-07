@@ -678,4 +678,9 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   const codEmailRes = await sendOrderConfirmationEmail({ order: zeroGstOrder });
   assert.equal(codEmailRes.success, true);
   process.env.CLIENT_URL = prevClientUrl;
+
+  // Verify optimized invoice PDF stays compact (< 150 KB raw) so mail-service never hits 413 attachment limits
+  const { generateInvoicePdf } = require('../utils/invoiceGenerator');
+  const compactPdfBuf = await generateInvoicePdf(rzpOrderDoc);
+  assert.ok(compactPdfBuf.length < 150 * 1024, `Expected compact PDF < 150KB, got ${compactPdfBuf.length} bytes`);
 });

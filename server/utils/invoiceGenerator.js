@@ -2,6 +2,7 @@ const PDFDocument = require('pdfkit');
 const path = require('path');
 const fs = require('fs');
 const mongoose = require('mongoose');
+const sharp = require('sharp');
 const Settings = require('../models/Settings');
 
 const DEFAULT_INVOICE_SETTINGS = {
@@ -26,6 +27,59 @@ const DEFAULT_INVOICE_SETTINGS = {
 let cachedInvoiceSettings = null;
 let lastInvoiceSettingsFetch = 0;
 const INVOICE_SETTINGS_TTL_MS = 60 * 1000;
+let cachedPdfLogoBuffer = null;
+
+async function getOptimizedPdfLogoBuffer() {
+  if (cachedPdfLogoBuffer) return cachedPdfLogoBuffer;
+  const possibleLogoPaths = [
+    path.join(__dirname, '../assets/logo.png'),
+    path.join(__dirname, '../uploads/logo.png'),
+    path.join(__dirname, '../../client/public/logo.png')
+  ];
+  for (const lp of possibleLogoPaths) {
+    if (fs.existsSync(lp)) {
+      try {
+        cachedPdfLogoBuffer = await sharp(lp)
+          .resize(180, 180, { fit: 'inside', withoutEnlargement: true })
+          .png({ compressionLevel: 9, palette: true })
+          .toBuffer();
+        return cachedPdfLogoBuffer;
+      } catch {
+        // Fallback to next candidate if file unreadable
+      }
+    }
+  }
+  return null;
+}
+
+async function resolveOptimizedSignatureBuffer(signatureImage) {
+  if (!signatureImage || typeof signatureImage !== 'string') return null;
+  let rawSource = null;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(signatureImage)) {
+    const base64Data = signatureImage.split(',')[1];
+    if (base64Data && base64Data.length < 2 * 1024 * 1024) {
+      rawSource = Buffer.from(base64Data, 'base64');
+    }
+  } else if (!signatureImage.includes('..') && !signatureImage.startsWith('data:')) {
+    const uploadsRoot = path.resolve(__dirname, '../uploads');
+    const cleanedRel = signatureImage.replace(/^\/+uploads\/+/i, '').replace(/^\/+/, '');
+    const candidatePath = path.resolve(uploadsRoot, cleanedRel);
+    const allowedExt = /\.(png|jpe?g|webp|gif)$/i.test(candidatePath);
+    if (allowedExt && candidatePath.startsWith(uploadsRoot + path.sep) && fs.existsSync(candidatePath)) {
+      rawSource = candidatePath;
+    }
+  }
+  if (!rawSource) return null;
+  try {
+    // Convert any PNG/JPEG/WEBP/GIF signature into a compact PNG compatible with PDFKit
+    return await sharp(rawSource)
+      .resize(280, 72, { fit: 'inside', withoutEnlargement: true })
+      .png({ compressionLevel: 9, palette: true })
+      .toBuffer();
+  } catch {
+    return Buffer.isBuffer(rawSource) ? rawSource : null;
+  }
+}
 
 function invalidateInvoiceSettingsCache() {
   cachedInvoiceSettings = null;
@@ -93,6 +147,11 @@ async function generateInvoicePdf(orderInput, customSettings = null) {
     ? orderInput.toObject()
     : (orderInput ? JSON.parse(JSON.stringify(orderInput)) : {});
 
+  const [logoBuffer, sigBuffer] = await Promise.all([
+    getOptimizedPdfLogoBuffer(),
+    resolveOptimizedSignatureBuffer(cfg.signatureImage)
+  ]);
+
   return new Promise((resolve, reject) => {
     try {
       const displayOrderId = order.orderId || 'FC-ORDER';
@@ -146,24 +205,12 @@ async function generateInvoicePdf(orderInput, customSettings = null) {
       // ==========================================
       doc.rect(0, 0, doc.page.width, 94).fill(PRIMARY);
 
-      // Check for store logo image
-      const possibleLogoPaths = [
-        path.join(__dirname, '../assets/logo.png'),
-        path.join(__dirname, '../../client/public/logo.png')
-      ];
-      let resolvedLogo = null;
-      for (const lp of possibleLogoPaths) {
-        if (fs.existsSync(lp)) {
-          resolvedLogo = lp;
-          break;
-        }
-      }
-
+      // Use pre-optimized compact store logo buffer
       let textStartX = 32;
-      if (resolvedLogo) {
+      if (logoBuffer) {
         try {
           doc.roundedRect(32, 14, 64, 64, 8).fillAndStroke('#FFFFFF', ACCENT);
-          doc.image(resolvedLogo, 36, 18, { fit: [56, 56], align: 'center', valign: 'center' });
+          doc.image(logoBuffer, 36, 18, { fit: [56, 56], align: 'center', valign: 'center' });
           textStartX = 106;
         } catch (logoErr) {
           console.warn('Could not draw logo in PDF:', logoErr.message);
@@ -706,31 +753,12 @@ async function generateInvoicePdf(orderInput, customSettings = null) {
         .fontSize(6.8)
         .text(cfg.notes || 'This is an authentic computer-generated Tax Invoice and requires no physical signature.', 32, footerY + 30, { width: 330, lineBreak: false });
 
-      // Right Column: Signatory block with signature image (strict path traversal & MIME validation)
+      // Right Column: Signatory block with signature image (pre-validated & compressed PNG buffer)
       let sigRendered = false;
-      if (cfg.signatureImage) {
+      if (sigBuffer) {
         try {
-          let sigImgSource = null;
-          if (typeof cfg.signatureImage === 'string') {
-            if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(cfg.signatureImage)) {
-              const base64Data = cfg.signatureImage.split(',')[1];
-              if (base64Data && base64Data.length < 2 * 1024 * 1024) {
-                sigImgSource = Buffer.from(base64Data, 'base64');
-              }
-            } else if (!cfg.signatureImage.includes('..') && !cfg.signatureImage.startsWith('data:')) {
-              const uploadsRoot = path.resolve(__dirname, '../uploads');
-              const cleanedRel = cfg.signatureImage.replace(/^\/+uploads\/+/i, '').replace(/^\/+/, '');
-              const candidatePath = path.resolve(uploadsRoot, cleanedRel);
-              const allowedExt = /\.(png|jpe?g|webp|gif)$/i.test(candidatePath);
-              if (allowedExt && candidatePath.startsWith(uploadsRoot + path.sep) && fs.existsSync(candidatePath)) {
-                sigImgSource = candidatePath;
-              }
-            }
-          }
-          if (sigImgSource) {
-            doc.image(sigImgSource, doc.page.width - 180, footerY + 2, { fit: [140, 24], align: 'right' });
-            sigRendered = true;
-          }
+          doc.image(sigBuffer, doc.page.width - 180, footerY + 2, { fit: [140, 24], align: 'right' });
+          sigRendered = true;
         } catch (sigErr) {
           console.warn('Could not embed signature image in PDF:', sigErr.message);
         }

@@ -174,7 +174,7 @@ function validateAndSanitizeMailPayload(body) {
     }
     for (const att of body.attachments) {
       if (!att || typeof att.contentBase64 !== 'string' || !att.contentBase64) continue;
-      if (att.contentBase64.length > 1.5 * 1024 * 1024) {
+      if (att.contentBase64.length > 3.5 * 1024 * 1024) {
         return { ok: false, status: 413, message: 'Attachment exceeds maximum allowed size.' };
       }
       const safeFilename = String(att.filename || 'attachment.bin')
