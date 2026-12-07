@@ -31,17 +31,28 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   useEffect(() => {
+    const handleAuthExpired = () => {
+      setUser(null);
+    };
+    window.addEventListener('fc:auth-expired', handleAuthExpired);
+    return () => window.removeEventListener('fc:auth-expired', handleAuthExpired);
+  }, []);
+
+  useEffect(() => {
     const token = localStorage.getItem('fc_token');
     const storedUser = localStorage.getItem('fc_user');
     if (token && storedUser) {
-      // Verify token is still valid with backend
+      // Verify token is still valid with backend (only log out on 401/403, not transient network/5xx errors)
       API.get('/auth/me')
         .then((res) => {
           setUser(res.data);
           localStorage.setItem('fc_user', JSON.stringify(res.data));
         })
-        .catch(() => {
-          logout();
+        .catch((err) => {
+          const status = err?.response?.status;
+          if (status === 401 || status === 403) {
+            logout();
+          }
         })
         .finally(() => setLoading(false));
     } else {

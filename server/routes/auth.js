@@ -26,10 +26,12 @@ const { auth } = require('../middleware/auth');
 const {
   registerLimiter,
   loginLimiter,
+  loginIpLimiter,
   otpSendLimiter,
   otpSendIpHourlyLimiter,
   otpSendIpDailyLimiter,
   otpVerifyLimiter,
+  otpVerifyIpLimiter,
   forgotPasswordLimiter,
   passwordResetLimiter,
   profileUpdateLimiter
@@ -53,6 +55,7 @@ router.post(
 
 router.post(
   '/login',
+  loginIpLimiter,
   loginLimiter,
   [
     body('email').isString().trim().notEmpty().withMessage('Valid email or username is required'),
@@ -66,19 +69,19 @@ router.post(
 );
 
 // Google OAuth Sign-In / Sign-Up
-router.post('/google', loginLimiter, googleAuth);
+router.post('/google', loginIpLimiter, loginLimiter, googleAuth);
 
 // Passwordless 6-digit login code (OTP)
 router.post('/request-token', otpSendIpHourlyLimiter, otpSendIpDailyLimiter, otpSendLimiter, requestVerificationToken);
-router.post('/verify-token', otpVerifyLimiter, verifyTokenAndLogin);
+router.post('/verify-token', otpVerifyIpLimiter, otpVerifyLimiter, verifyTokenAndLogin);
 
 // Account verification routes
-router.post('/verify-email-token', otpVerifyLimiter, verifyEmailToken);
+router.post('/verify-email-token', otpVerifyIpLimiter, otpVerifyLimiter, verifyEmailToken);
 router.post('/resend-verification', otpSendIpHourlyLimiter, otpSendIpDailyLimiter, otpSendLimiter, resendVerification);
 
 // Forgot password routes
 router.post('/forgot-password-request', forgotPasswordLimiter, otpSendIpHourlyLimiter, otpSendIpDailyLimiter, otpSendLimiter, forgotPasswordRequest);
-router.post('/forgot-password-verify', passwordResetLimiter, forgotPasswordVerify);
+router.post('/forgot-password-verify', otpVerifyIpLimiter, passwordResetLimiter, forgotPasswordVerify);
 
 router.get('/me', auth, getMe);
 router.post('/logout', logout);

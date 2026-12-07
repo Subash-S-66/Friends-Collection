@@ -23,12 +23,45 @@ const {
 
 const generateSecureOtp = () => crypto.randomInt(100000, 1000000).toString();
 
-const getCookieOptions = () => ({
+const getClearCookieOptions = () => ({
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
   sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+  path: '/'
+});
+
+const getCookieOptions = () => ({
+  ...getClearCookieOptions(),
   maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
 });
+
+// Bounded in-memory cooldown tracker so resendVerification / forgotPasswordRequest return
+// identical cooldown timing & 429 behavior for BOTH existing and non-existing emails (zero enumeration).
+const nonEnumCooldownMap = new Map();
+const checkNonEnumCooldown = (scope, email, cooldownMs) => {
+  if (cooldownMs <= 0) return { blocked: false };
+  const now = Date.now();
+  if (nonEnumCooldownMap.size > 10000) {
+    for (const [k, exp] of nonEnumCooldownMap.entries()) {
+      if (exp <= now) nonEnumCooldownMap.delete(k);
+    }
+    if (nonEnumCooldownMap.size > 10000) {
+      const oldestKey = nonEnumCooldownMap.keys().next().value;
+      if (oldestKey) nonEnumCooldownMap.delete(oldestKey);
+    }
+  }
+  const key = `${scope}:${email}`;
+  const expiresAt = nonEnumCooldownMap.get(key);
+  if (expiresAt && expiresAt > now) {
+    return { blocked: true, retryAfterSeconds: Math.max(1, Math.ceil((expiresAt - now) / 1000)) };
+  }
+  return { blocked: false, key };
+};
+const recordNonEnumCooldown = (scope, email, cooldownMs) => {
+  if (cooldownMs > 0) {
+    nonEnumCooldownMap.set(`${scope}:${email}`, Date.now() + cooldownMs);
+  }
+};
 
 const generateToken = (userOrId) => {
   const id = userOrId && userOrId._id ? userOrId._id : userOrId;
@@ -108,21 +141,24 @@ const issueOtpChallenge = async ({
 };
 
 /**
- * Shared helper for timing-safe verification of HMAC-hashed OTP challenges with brute-force lock.
+ * Shared helper for atomic, timing-safe verification of HMAC-hashed OTP challenges.
+ * Prevents concurrent race-condition brute-forcing and OTP replay (TOCTOU safe).
  */
 const verifyOtpChallenge = async ({ email, types, submittedOtp, scope }) => {
   const cleanEmail = email.trim().toLowerCase();
   const cleanOtp = String(submittedOtp || '').trim();
-  const maxAttempts = securityConfig.otp.maxVerifyAttempts;
+  const fallbackMaxAttempts = securityConfig.otp.maxVerifyAttempts;
+  const typeList = Array.isArray(types) ? types : [types];
+  const now = new Date();
 
-  const record = await VerificationToken.findOne({
+  const latest = await VerificationToken.findOne({
     email: cleanEmail,
-    type: { $in: Array.isArray(types) ? types : [types] },
+    type: { $in: typeList },
     used: false,
-    expiresAt: { $gt: new Date() }
-  }).sort({ createdAt: -1 });
+    expiresAt: { $gt: now }
+  }).sort({ createdAt: -1 }).lean();
 
-  if (!record) {
+  if (!latest) {
     return {
       ok: false,
       status: 400,
@@ -130,32 +166,40 @@ const verifyOtpChallenge = async ({ email, types, submittedOtp, scope }) => {
     };
   }
 
-  const allowedAttempts = record.maxAttempts || maxAttempts;
-  if ((record.attempts || 0) >= allowedAttempts) {
-    record.used = true;
-    await record.save();
+  const allowedAttempts = latest.maxAttempts || fallbackMaxAttempts;
+
+  // Atomically claim one attempt slot before comparing HMAC digest
+  const claimed = await VerificationToken.findOneAndUpdate(
+    {
+      _id: latest._id,
+      used: false,
+      expiresAt: { $gt: now },
+      attempts: { $lt: allowedAttempts }
+    },
+    { $inc: { attempts: 1 } },
+    { new: true }
+  );
+
+  if (!claimed) {
+    await VerificationToken.updateOne({ _id: latest._id, attempts: { $gte: allowedAttempts } }, { $set: { used: true } });
     return {
       ok: false,
       status: 400,
-      message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.'
+      message: 'Too many incorrect attempts or code already used. Please request a new code.'
     };
   }
 
-  const isMatch = verifyOtpHash(cleanOtp, record.token, scope);
+  const isMatch = verifyOtpHash(cleanOtp, claimed.token, scope);
   if (!isMatch) {
-    record.attempts = (record.attempts || 0) + 1;
-    if (record.attempts >= allowedAttempts) {
-      record.used = true;
-    }
-    await record.save();
-    if (record.attempts >= allowedAttempts) {
+    if (claimed.attempts >= allowedAttempts) {
+      await VerificationToken.updateOne({ _id: claimed._id }, { $set: { used: true } });
       return {
         ok: false,
         status: 400,
         message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.'
       };
     }
-    const remaining = allowedAttempts - record.attempts;
+    const remaining = allowedAttempts - claimed.attempts;
     return {
       ok: false,
       status: 400,
@@ -163,9 +207,20 @@ const verifyOtpChallenge = async ({ email, types, submittedOtp, scope }) => {
     };
   }
 
-  record.used = true;
-  await record.save();
-  return { ok: true, record };
+  // Atomically consume single-use token (blocks concurrent duplicate redemption)
+  const consumed = await VerificationToken.findOneAndUpdate(
+    { _id: claimed._id, used: false },
+    { $set: { used: true } },
+    { new: true }
+  );
+  if (!consumed) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'This verification code has already been used. Please request a new code.'
+    };
+  }
+  return { ok: true, record: consumed };
 };
 
 // @desc    Register user - sends 6-digit verification code & verification link
@@ -234,7 +289,7 @@ exports.register = async (req, res, next) => {
 
     const challenge = await issueOtpChallenge({
       email: cleanEmail,
-      typesToClear: ['register', 'verify-email'],
+      typesToClear: ['signup', 'register', 'verify-email'],
       type: 'verify-email',
       scope: 'verify-email'
     });
@@ -246,6 +301,8 @@ exports.register = async (req, res, next) => {
         retryAfterSeconds: challenge.retryAfterSeconds
       });
     }
+
+    recordNonEnumCooldown('verify-email', cleanEmail, securityConfig.otp.resendCooldownSeconds * 1000);
 
     const token = challenge.rawOtp;
     const clientUrl = process.env.CLIENT_URL || 'https://friends-collection.vercel.app';
@@ -266,17 +323,15 @@ exports.register = async (req, res, next) => {
       return res.status(200).json({
         requireVerification: true,
         mailDeliveryWarning: true,
-        message: 'Account created! However, our mail server experienced a temporary delay. Please check your spam folder or try resending shortly.',
-        email: cleanEmail,
-        name: name.trim()
+        message: 'If this email is eligible for registration, a verification code was prepared. If you do not see it shortly, check spam or retry sending.',
+        email: cleanEmail
       });
     }
 
     res.status(200).json({
       requireVerification: true,
-      message: `A 6-digit verification code and activation link have been dispatched if ${cleanEmail} is eligible.`,
-      email: cleanEmail,
-      name: name.trim()
+      message: 'If this email is eligible for registration, a verification code has been dispatched to your inbox.',
+      email: cleanEmail
     });
   } catch (error) {
     next(error);
@@ -303,19 +358,21 @@ exports.login = async (req, res, next) => {
 
     let user;
     if (isAdminUsernameLogin) {
-      const adminEmail = (process.env.ADMIN_EMAIL || '').toLowerCase();
-      user = await User.findOne({
-        $or: [
-          ...(adminEmail ? [{ email: adminEmail }] : []),
-          { role: 'admin' }
-        ]
-      }).select('+password +failedLoginAttempts +lockUntil');
+      const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+      // Deterministic lookup: prefer configured ADMIN_EMAIL before role fallback
+      if (adminEmail) {
+        user = await User.findOne({ email: adminEmail, role: 'admin' }).select('+password +failedLoginAttempts +lockUntil');
+      }
+      if (!user) {
+        user = await User.findOne({ role: 'admin' }).sort({ createdAt: 1 }).select('+password +failedLoginAttempts +lockUntil');
+      }
     } else {
       user = await User.findOne({ email: loginIdentifier }).select('+password +failedLoginAttempts +lockUntil');
     }
 
-    // Account-level brute-force lock check
-    if (user && user.lockUntil && user.lockUntil > new Date()) {
+    // Account-level brute-force lock check (skipped for admin so external IPs cannot DoS admin portal;
+    // admin login attempts remain strictly throttled per-IP via loginIpLimiter + loginLimiter)
+    if (user && user.role !== 'admin' && user.lockUntil && user.lockUntil > new Date()) {
       const retryAfterSec = Math.max(1, Math.ceil((user.lockUntil.getTime() - Date.now()) / 1000));
       res.set('Retry-After', String(retryAfterSec));
       await logAudit({
@@ -334,7 +391,7 @@ exports.login = async (req, res, next) => {
     }
 
     if (!user || !(await user.comparePassword(password))) {
-      if (user) {
+      if (user && user.role !== 'admin') {
         const nextFails = (user.failedLoginAttempts || 0) + 1;
         const update = { failedLoginAttempts: nextFails };
         if (nextFails >= securityConfig.auth.maxFailedLoginsPerAccount) {
@@ -604,7 +661,7 @@ exports.deleteAddress = async (req, res, next) => {
   }
 };
 
-// @desc    Google OAuth login/register (Strict cryptographic verification)
+// @desc    Google OAuth login/register (Strict fail-closed cryptographic verification)
 // @route   POST /api/auth/google
 exports.googleAuth = async (req, res, next) => {
   try {
@@ -613,12 +670,20 @@ exports.googleAuth = async (req, res, next) => {
       return res.status(400).json({ message: 'Google credential token or access token is required' });
     }
 
+    const expectedClientId = (process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+    if (!expectedClientId || expectedClientId.includes('your_') || expectedClientId.endsWith('-demo.apps.googleusercontent.com')) {
+      return res.status(503).json({ message: 'Google Sign-In is not configured on the server.' });
+    }
+
     let payload = null;
 
     if (credential) {
-      // Cryptographically verify ID token with Google's OAuth2 tokeninfo service
+      // Cryptographically verify ID token with Google's OAuth2 tokeninfo service (with timeout)
       try {
-        const response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+        const response = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
+          { signal: AbortSignal.timeout(5000) }
+        );
         if (response.ok) {
           payload = await response.json();
         } else {
@@ -634,27 +699,23 @@ exports.googleAuth = async (req, res, next) => {
         return res.status(400).json({ message: 'Google account email is not verified' });
       }
 
-      // Verify audience if GOOGLE_CLIENT_ID is configured
-      const expectedClientId = process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID;
-      if (expectedClientId && payload.aud && payload.aud !== expectedClientId) {
+      // Fail closed: require explicit aud match against our Google Client ID
+      if (!payload.aud || payload.aud !== expectedClientId) {
         return res.status(401).json({ message: 'Google token audience mismatch' });
       }
     } else if (accessToken) {
-      // Verify accessToken audience/azp against GOOGLE_CLIENT_ID when configured, plus userinfo
+      // Fail closed: ALWAYS verify accessToken audience/azp against GOOGLE_CLIENT_ID, then fetch userinfo
       try {
-        const expectedClientId = process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || '';
-        if (expectedClientId) {
-          const tokenInfoRes = await fetch(
-            `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
-            { signal: AbortSignal.timeout(5000) }
-          );
-          if (!tokenInfoRes.ok) {
-            return res.status(401).json({ message: 'Invalid or expired Google access token' });
-          }
-          const tokenInfo = await tokenInfoRes.json();
-          if (tokenInfo.aud !== expectedClientId && tokenInfo.azp !== expectedClientId) {
-            return res.status(401).json({ message: 'Google token audience mismatch' });
-          }
+        const tokenInfoRes = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+          { signal: AbortSignal.timeout(5000) }
+        );
+        if (!tokenInfoRes.ok) {
+          return res.status(401).json({ message: 'Invalid or expired Google access token' });
+        }
+        const tokenInfo = await tokenInfoRes.json();
+        if (tokenInfo.aud !== expectedClientId && tokenInfo.azp !== expectedClientId) {
+          return res.status(401).json({ message: 'Google token audience mismatch' });
         }
 
         const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -727,8 +788,8 @@ exports.requestVerificationToken = async (req, res, next) => {
 
     const challenge = await issueOtpChallenge({
       email: cleanEmail,
-      typesToClear: ['login', 'register'],
-      type: existingUser ? 'login' : 'register',
+      typesToClear: ['login', 'signup', 'register'],
+      type: existingUser ? 'login' : 'signup',
       scope: 'login-otp'
     });
 
@@ -776,7 +837,7 @@ exports.verifyTokenAndLogin = async (req, res, next) => {
     const cleanEmail = emailNorm.email;
     const verification = await verifyOtpChallenge({
       email: cleanEmail,
-      types: ['login', 'register'],
+      types: ['login', 'signup', 'register'],
       submittedOtp: token,
       scope: 'login-otp'
     });
@@ -855,6 +916,17 @@ exports.resendVerification = async (req, res, next) => {
       return res.status(400).json({ message: emailNorm.error });
     }
     const cleanEmail = emailNorm.email;
+    const cooldownMs = securityConfig.otp.resendCooldownSeconds * 1000;
+    const cooldownState = checkNonEnumCooldown('verify-email', cleanEmail, cooldownMs);
+    if (cooldownState.blocked) {
+      res.set('Retry-After', String(cooldownState.retryAfterSeconds));
+      return res.status(429).json({
+        message: `Please wait ${cooldownState.retryAfterSeconds} seconds before requesting another verification code.`,
+        retryAfterSeconds: cooldownState.retryAfterSeconds
+      });
+    }
+    recordNonEnumCooldown('verify-email', cleanEmail, cooldownMs);
+
     const user = await User.findOne({ email: cleanEmail });
 
     // Non-enumerating response if account does not exist or is already verified
@@ -867,7 +939,7 @@ exports.resendVerification = async (req, res, next) => {
 
     const challenge = await issueOtpChallenge({
       email: cleanEmail,
-      typesToClear: ['verify-email', 'register'],
+      typesToClear: ['verify-email', 'signup', 'register'],
       type: 'verify-email',
       scope: 'verify-email'
     });
@@ -921,6 +993,17 @@ exports.forgotPasswordRequest = async (req, res, next) => {
     }
 
     const cleanEmail = emailNorm.email;
+    const cooldownMs = securityConfig.otp.resendCooldownSeconds * 1000;
+    const cooldownState = checkNonEnumCooldown('forgot-password', cleanEmail, cooldownMs);
+    if (cooldownState.blocked) {
+      res.set('Retry-After', String(cooldownState.retryAfterSeconds));
+      return res.status(429).json({
+        message: `Please wait ${cooldownState.retryAfterSeconds} seconds before requesting another reset code.`,
+        retryAfterSeconds: cooldownState.retryAfterSeconds
+      });
+    }
+    recordNonEnumCooldown('forgot-password', cleanEmail, cooldownMs);
+
     const user = await User.findOne({ email: cleanEmail });
 
     // Enforce generic non-enumerating response even if account does not exist
@@ -1183,11 +1266,13 @@ exports.verifyEmailChange = async (req, res, next) => {
       return res.status(404).json({ message: 'User account not found' });
     }
 
+    const fallbackMaxAttempts = securityConfig.otp.maxVerifyAttempts;
+    const now = new Date();
     const record = await VerificationToken.findOne({
       type: 'change-email',
       'metadata.userId': user._id.toString(),
       used: false,
-      expiresAt: { $gt: new Date() }
+      expiresAt: { $gt: now }
     });
 
     if (!record) {
@@ -1205,35 +1290,41 @@ exports.verifyEmailChange = async (req, res, next) => {
       });
     }
 
-    const allowedAttempts = record.maxAttempts || securityConfig.otp.maxVerifyAttempts;
-    if ((record.attempts || 0) >= allowedAttempts) {
-      record.used = true;
-      await record.save();
+    const allowedAttempts = record.maxAttempts || fallbackMaxAttempts;
+    // Atomically increment attempt counter before hash verification (prevents concurrent brute-force race)
+    const claimed = await VerificationToken.findOneAndUpdate(
+      {
+        _id: record._id,
+        used: false,
+        expiresAt: { $gt: now },
+        attempts: { $lt: allowedAttempts }
+      },
+      { $inc: { attempts: 1 } },
+      { new: true }
+    );
+
+    if (!claimed) {
+      await VerificationToken.updateOne({ _id: record._id, attempts: { $gte: allowedAttempts } }, { $set: { used: true } });
       return res.status(400).json({
-        message: 'Too many incorrect attempts. This email change request has been invalidated for security. Please start over.'
+        message: 'Too many incorrect attempts or request expired. Please start over.'
       });
     }
 
-    const expectedOld = (record.metadata?.oldEmailOtpHash || record.metadata?.oldEmailOtp || record.token || '').toString();
-    const expectedNew = (record.metadata?.newEmailOtpHash || record.metadata?.newEmailOtp || '').toString();
+    const expectedOld = (claimed.metadata?.oldEmailOtpHash || claimed.metadata?.oldEmailOtp || claimed.token || '').toString();
+    const expectedNew = (claimed.metadata?.newEmailOtpHash || claimed.metadata?.newEmailOtp || '').toString();
 
     const isOldCorrect = verifyOtpHash(cleanOldOtp, expectedOld, 'change-email-old');
     const isNewCorrect = verifyOtpHash(cleanNewOtp, expectedNew, 'change-email-new');
 
     if (!isOldCorrect || !isNewCorrect) {
-      record.attempts = (record.attempts || 0) + 1;
-      if (record.attempts >= allowedAttempts) {
-        record.used = true;
-      }
-      await record.save();
-
-      if (record.attempts >= allowedAttempts) {
+      if (claimed.attempts >= allowedAttempts) {
+        await VerificationToken.updateOne({ _id: claimed._id }, { $set: { used: true } });
         return res.status(400).json({
           message: 'Too many incorrect attempts. This email change request has been invalidated for security. Please start over.'
         });
       }
 
-      const remaining = allowedAttempts - record.attempts;
+      const remaining = allowedAttempts - claimed.attempts;
       let failMessage = 'Verification failed: ';
       if (!isOldCorrect && !isNewCorrect) {
         failMessage += `Both OTP codes are incorrect. (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`;
@@ -1245,8 +1336,8 @@ exports.verifyEmailChange = async (req, res, next) => {
       return res.status(400).json({ message: failMessage });
     }
 
-    // Double check conflict before committing
-    const targetEmail = record.metadata.newEmail;
+    // Double check conflict before consuming token
+    const targetEmail = claimed.metadata.newEmail;
     const collision = await User.findOne({
       email: targetEmail,
       _id: { $ne: user._id }
@@ -1257,14 +1348,20 @@ exports.verifyEmailChange = async (req, res, next) => {
       });
     }
 
-    // Both OTPs are valid! Mark token used
-    record.used = true;
-    await record.save();
+    // Atomically mark used to block duplicate concurrent submissions
+    const consumed = await VerificationToken.findOneAndUpdate(
+      { _id: claimed._id, used: false },
+      { $set: { used: true } },
+      { new: true }
+    );
+    if (!consumed) {
+      return res.status(400).json({ message: 'Email change verification was already consumed.' });
+    }
 
     // Commit changes to User
     user.email = targetEmail;
-    if (record.metadata?.newPhone !== undefined && record.metadata?.newPhone !== null) {
-      user.phone = record.metadata.newPhone;
+    if (consumed.metadata?.newPhone !== undefined && consumed.metadata?.newPhone !== null) {
+      user.phone = consumed.metadata.newPhone;
     }
     await user.save();
 
@@ -1302,7 +1399,7 @@ exports.cancelEmailChange = async (req, res, next) => {
 // @route   POST /api/auth/logout
 // @access  Public / Authenticated
 exports.logout = async (req, res) => {
-  res.clearCookie('token', getCookieOptions());
+  res.clearCookie('token', getClearCookieOptions());
   return res.json({ success: true, message: 'Logged out successfully' });
 };
 
@@ -1317,7 +1414,7 @@ exports.logoutAll = async (req, res, next) => {
     }
     user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
-    res.clearCookie('token', getCookieOptions());
+    res.clearCookie('token', getClearCookieOptions());
     return res.json({
       success: true,
       message: 'Logged out from all devices successfully. All existing tokens have been revoked.'

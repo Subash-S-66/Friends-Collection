@@ -74,19 +74,38 @@ export const parseShippingSettings = (data) => {
   return { shippingFee, freeShippingThreshold, gstPercentage, isLoaded };
 };
 
+let inFlightSettingsFetch = null;
+let lastSettingsFetchedAt = 0;
+
 /**
- * Fetch settings from API with cache-first and background revalidation
+ * Fetch settings from API with single-flight deduplication and 15s fresh cache
  */
 export const fetchStoreSettings = async () => {
-  try {
-    const res = await API.get('/settings');
-    if (res.data && typeof res.data === 'object') {
-      setCachedSettings(res.data);
-      return { ...parseShippingSettings(res.data), raw: res.data };
-    }
-  } catch (err) {
-    console.warn('Could not fetch store settings:', err);
-  }
+  const now = Date.now();
   const cached = getCachedSettings();
-  return { ...parseShippingSettings(cached), raw: cached };
+  if (cached && now - lastSettingsFetchedAt < 15000) {
+    return { ...parseShippingSettings(cached), raw: cached };
+  }
+  if (inFlightSettingsFetch) {
+    return inFlightSettingsFetch;
+  }
+
+  inFlightSettingsFetch = (async () => {
+    try {
+      const res = await API.get('/settings');
+      if (res.data && typeof res.data === 'object') {
+        setCachedSettings(res.data);
+        lastSettingsFetchedAt = Date.now();
+        return { ...parseShippingSettings(res.data), raw: res.data };
+      }
+    } catch (err) {
+      console.warn('Could not fetch store settings:', err);
+    } finally {
+      inFlightSettingsFetch = null;
+    }
+    const latestCached = getCachedSettings();
+    return { ...parseShippingSettings(latestCached), raw: latestCached };
+  })();
+
+  return inFlightSettingsFetch;
 };

@@ -5,7 +5,6 @@ const Razorpay = require('razorpay');
 const Order = require('../models/Order');
 const PaymentDraft = require('../models/PaymentDraft');
 const User = require('../models/User');
-const StockReservation = require('../models/StockReservation');
 const WebhookEvent = require('../models/WebhookEvent');
 const securityConfig = require('../config/securityConfig');
 const { auth, optionalAuth } = require('../middleware/auth');
@@ -141,13 +140,6 @@ async function finalizeOnlineOrderFromDraft({
     await User.findByIdAndUpdate(reqUser._id, { $set: { cart: [] } }).catch(() => {});
   }
 
-  if (draft.sessionId) {
-    await StockReservation.updateMany(
-      { sessionId: draft.sessionId, status: 'active' },
-      { status: 'released' }
-    ).catch(() => {});
-  }
-
   draft.status = 'completed';
   draft.razorpayPaymentId = razorpayPaymentId;
   await draft.save();
@@ -266,6 +258,31 @@ router.post(
         return res.status(400).json({ message: 'Invalid payment amount' });
       }
 
+      // Idempotency deduplication: reuse an active pending PaymentDraft matching key + amount + owner
+      const cleanIdempotencyKey = String(idempotencyKey || '').trim().slice(0, 128);
+      if (cleanIdempotencyKey.length >= 8) {
+        const existingDraft = await PaymentDraft.findOne({
+          idempotencyKey: cleanIdempotencyKey,
+          status: 'pending',
+          grandTotalPaise
+        }).lean();
+        if (existingDraft && (!req.user || !existingDraft.user || String(existingDraft.user) === String(req.user._id))) {
+          return res.json({
+            success: true,
+            reusedDraft: true,
+            razorpayOrderId: existingDraft.razorpayOrderId,
+            amount: existingDraft.grandTotalPaise,
+            currency: 'INR',
+            keyId: process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_configured',
+            customer: {
+              name: existingDraft.customer?.name || customer.name,
+              phone: existingDraft.customer?.phone || phoneInfo.phone10,
+              email: existingDraft.customer?.email || customer.email
+            }
+          });
+        }
+      }
+
       // Evaluate account/contact blocks & high-risk CAPTCHA requirement
       const risk = await assessOrderRisk({
         phone10: phoneInfo.phone10,
@@ -318,12 +335,10 @@ router.post(
 
       let orderUserId = req.user ? req.user._id : null;
       if (!orderUserId) {
+        // Link only to verified email owners (never trust unverified phone numbers)
         const matchUser = await User.findOne({
-          $or: [
-            { phone: phoneInfo.phone10 },
-            { phone: phoneInfo.e164 },
-            { email: customer.email }
-          ]
+          email: customer.email,
+          isVerified: true
         }).select('_id').lean();
         if (matchUser) orderUserId = matchUser._id;
       }
@@ -339,7 +354,7 @@ router.post(
         gstAmount: totalGstAmount,
         grandTotalPaise,
         sessionId: String(sessionId || '').slice(0, 64),
-        idempotencyKey: String(idempotencyKey || '').slice(0, 128),
+        idempotencyKey: cleanIdempotencyKey,
         addressFingerprint: addressInfo.fingerprint,
         saveAddress: Boolean(saveAddress),
         status: 'pending'
@@ -471,9 +486,16 @@ router.post(
         return res.status(400).json({ success: false, message: 'Invalid payment currency.' });
       }
 
-      // 4. Acquire atomic lock on pending PaymentDraft (prevents concurrent /verify + /webhook race!)
+      // 4. Acquire atomic lock on pending (or stale >2m crashed processing) PaymentDraft
+      const staleProcessingCutoff = new Date(Date.now() - 2 * 60 * 1000);
       const draft = await PaymentDraft.findOneAndUpdate(
-        { razorpayOrderId: razorpay_order_id, status: 'pending' },
+        {
+          razorpayOrderId: razorpay_order_id,
+          $or: [
+            { status: 'pending' },
+            { status: 'processing', processingStartedAt: { $lt: staleProcessingCutoff } }
+          ]
+        },
         { $set: { status: 'processing', processingStartedAt: new Date() } },
         { new: true }
       );
@@ -603,17 +625,21 @@ router.post('/admin/refund/:orderId', auth, admin, adminLimiter, async (req, res
     if (order.paymentMethod !== 'razorpay' || !order.paymentDetails?.razorpayPaymentId) {
       return res.status(400).json({ message: 'Online Razorpay payment reference missing for refund.' });
     }
-    if (order.paymentStatus === 'refunded' || order.paymentStatus === 'refund_processing') {
-      return res.status(409).json({ message: 'Refund has already been initiated or completed for this order.' });
+
+    const maxPaise = Math.round((Number(order.totalAmount) + Number(order.shippingCharge || 0)) * 100);
+    const alreadyRefundedPaise = Math.round((Number(order.paymentDetails?.refundAmount) || 0) * 100);
+    const remainingPaise = Math.max(0, maxPaise - alreadyRefundedPaise);
+
+    if (order.paymentStatus === 'refunded' || remainingPaise <= 0) {
+      return res.status(409).json({ message: 'Order has already been fully refunded.' });
     }
 
     const razorpay = getRazorpayInstance(req);
     if (!razorpay) return res.status(500).json({ message: 'Razorpay gateway not initialized.' });
 
-    const maxPaise = Math.round((Number(order.totalAmount) + Number(order.shippingCharge || 0)) * 100);
-    const requestedPaise = req.body.amountPaise ? Number.parseInt(req.body.amountPaise, 10) : maxPaise;
-    if (!Number.isInteger(requestedPaise) || requestedPaise <= 0 || requestedPaise > maxPaise) {
-      return res.status(400).json({ message: 'Invalid refund amount.' });
+    const requestedPaise = req.body.amountPaise ? Number.parseInt(req.body.amountPaise, 10) : remainingPaise;
+    if (!Number.isInteger(requestedPaise) || requestedPaise <= 0 || requestedPaise > remainingPaise) {
+      return res.status(400).json({ message: `Invalid refund amount. Maximum refundable is INR ${(remainingPaise / 100).toFixed(2)}.` });
     }
 
     const refund = await razorpay.payments.refund(order.paymentDetails.razorpayPaymentId, {
@@ -624,12 +650,19 @@ router.post('/admin/refund/:orderId', auth, admin, adminLimiter, async (req, res
       }
     });
 
+    const newTotalRefundedPaise = alreadyRefundedPaise + requestedPaise;
+    const isFullRefund = newTotalRefundedPaise >= maxPaise;
+    const shouldCancelOrder = isFullRefund || req.body.cancelOrder === true;
+
     order.paymentStatus = 'refund_processing';
     order.paymentDetails.refundId = refund.id || '';
-    order.paymentDetails.refundAmount = requestedPaise / 100;
+    order.paymentDetails.refundAmount = Math.round(newTotalRefundedPaise) / 100;
     order.paymentDetails.refundStatus = refund.status || 'processed';
     order.paymentDetails.refundedAt = new Date();
-    if (!order.stockRestored && ['pending', 'yet_to_move', 'order_received', 'confirmed'].includes(order.status)) {
+    const adminRefundNote = `[Admin Refund] Initiated INR ${(requestedPaise / 100).toLocaleString('en-IN')} (${refund.id || 'N/A'}).${isFullRefund ? ' Full refund.' : ' Partial refund.'}`;
+    order.paymentNotes = order.paymentNotes ? `${order.paymentNotes}\n${adminRefundNote}` : adminRefundNote;
+
+    if (shouldCancelOrder && !order.stockRestored && ['pending', 'yet_to_move', 'order_received', 'confirmed'].includes(order.status)) {
       order.status = 'cancelled';
       order.stockRestored = true;
       await order.save();
@@ -743,8 +776,15 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
         }).lean();
 
         if (!existingOrder) {
+          const staleProcessingCutoff = new Date(Date.now() - 2 * 60 * 1000);
           const draft = await PaymentDraft.findOneAndUpdate(
-            { razorpayOrderId, status: 'pending' },
+            {
+              razorpayOrderId,
+              $or: [
+                { status: 'pending' },
+                { status: 'processing', processingStartedAt: { $lt: staleProcessingCutoff } }
+              ]
+            },
             { $set: { status: 'processing', processingStartedAt: new Date() } },
             { new: true }
           );
@@ -809,10 +849,18 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
         });
 
         if (order) {
+          const orderGrandPaise = Math.round((Number(order.totalAmount || 0) + Number(order.shippingCharge || 0)) * 100);
+          const totalRefundedPaise = Number(paymentEntity?.amount_refunded || refundAmountPaise || 0);
+          const isFullRefund = orderGrandPaise > 0 && totalRefundedPaise >= orderGrandPaise;
+
           order.paymentStatus = targetPaymentStatus;
           if (!order.paymentDetails) order.paymentDetails = {};
           if (refundId) order.paymentDetails.refundId = refundId;
-          if (refundAmountRs > 0) order.paymentDetails.refundAmount = refundAmountRs;
+          if (totalRefundedPaise > 0) {
+            order.paymentDetails.refundAmount = Math.round(totalRefundedPaise) / 100;
+          } else if (refundAmountRs > 0) {
+            order.paymentDetails.refundAmount = refundAmountRs;
+          }
           order.paymentDetails.refundStatus = rawRefundStatus || 'processing';
           if (refundArn) order.paymentDetails.refundArn = refundArn;
           if (!order.paymentDetails.refundedAt) order.paymentDetails.refundedAt = new Date();
@@ -826,7 +874,8 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
           }
 
           let shouldRestore = false;
-          if (['order_received', 'pending', 'yet_to_move', 'confirmed'].includes(order.status) && !order.stockRestored) {
+          // Only cancel full order & restore all items when refund covers the full order total
+          if (isFullRefund && ['order_received', 'pending', 'yet_to_move', 'confirmed'].includes(order.status) && !order.stockRestored) {
             order.status = 'cancelled';
             order.stockRestored = true;
             shouldRestore = true;

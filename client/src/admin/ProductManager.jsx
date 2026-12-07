@@ -694,7 +694,7 @@ const ProductManager = () => {
     setSelectedSizes((prev) => {
       if (prev.includes(size)) {
         if (prev.length === 1) {
-          toast.info('To remove sizes completely, toggle "Product Sizing" OFF or click "No Size".');
+          toast('To remove sizes completely, toggle "Product Sizing" OFF or click "No Size".', { icon: 'ℹ️' });
           return prev;
         }
         return prev.filter((s) => s !== size);
@@ -739,7 +739,7 @@ const ProductManager = () => {
       const colLower = trimmed.toLowerCase();
       const exists = variants.some((v) => (v.color || '').trim().toLowerCase() === colLower);
       if (exists) {
-        toast.info(`Variant for color "${trimmed}" already exists.`);
+        toast(`Variant for color "${trimmed}" already exists.`, { icon: 'ℹ️' });
         return;
       }
       const cleanCol = trimmed.substring(0, 3).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -769,7 +769,7 @@ const ProductManager = () => {
 
     const sizesToAdd = getMissingSizesForColor(trimmed);
     if (sizesToAdd.length === 0) {
-      toast.info(`All ${referenceSizes.length} sizes already exist for "${trimmed}".`);
+      toast(`All ${referenceSizes.length} sizes already exist for "${trimmed}".`, { icon: 'ℹ️' });
       return;
     }
 
@@ -1507,7 +1507,7 @@ const ProductManager = () => {
         </div>
 
         <button
-          onClick={openAddModal}
+          onClick={() => openAddModal()}
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-light text-white text-xs font-semibold shadow-md transition-all"
         >
           <HiOutlinePlus className="w-4 h-4" />
@@ -1714,14 +1714,14 @@ const ProductManager = () => {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleToggleProductStatus(prod)}
+                      onClick={() => handleToggleProduct(prod)}
                       className="px-2.5 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-[11px] font-bold cursor-pointer"
                     >
                       {prod.isActive !== false ? 'Hide' : 'Show'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleToggleProductCod(prod)}
+                      onClick={() => handleToggleCod(prod)}
                       className="px-2.5 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-[11px] font-bold cursor-pointer"
                     >
                       {prod.acceptCashOnDelivery !== false ? 'Disable COD' : 'Enable COD'}

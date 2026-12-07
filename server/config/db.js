@@ -1,9 +1,11 @@
 const dns = require('dns');
-// Set public Google & Cloudflare DNS servers to reliably resolve MongoDB SRV records on Windows/local networks
-try {
-  dns.setServers(['8.8.8.8', '1.1.1.1']);
-} catch (e) {
-  // Fallback to system default DNS
+// Opt-in public DNS fallback for local Windows networks where ISP routers drop SRV lookups
+if (process.env.USE_PUBLIC_DNS_FALLBACK === 'true' || (process.platform === 'win32' && process.env.NODE_ENV !== 'production')) {
+  try {
+    dns.setServers(['8.8.8.8', '1.1.1.1']);
+  } catch (e) {
+    // Fallback to system default DNS
+  }
 }
 
 const mongoose = require('mongoose');
@@ -45,11 +47,6 @@ async function resolveDynamicSrvToStandardUri(srvUri) {
     const separator = hasQuery ? '&' : '?';
     return `mongodb://${userPass}@${hostList}${pathAndQuery}${separator}ssl=true${extraParams}`;
   } catch {
-    // If dynamic resolution fails, check for known direct replica set mapping
-    if (srvUri.includes('friendscollection.sxjoxob.mongodb.net')) {
-      const authPart = srvUri.replace('mongodb+srv://', '').split('@')[0];
-      return `mongodb://${authPart}@ac-acicfv0-shard-00-00.sxjoxob.mongodb.net:27017,ac-acicfv0-shard-00-01.sxjoxob.mongodb.net:27017,ac-acicfv0-shard-00-02.sxjoxob.mongodb.net:27017/Friends_Collections?ssl=true&replicaSet=atlas-127wx5-shard-0&authSource=admin&retryWrites=true&w=majority`;
-    }
     return srvUri;
   }
 }

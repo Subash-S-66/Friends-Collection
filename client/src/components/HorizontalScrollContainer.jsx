@@ -30,6 +30,13 @@ const HorizontalScrollContainer = ({
   const startXRef = useRef(0);
   const scrollLeftStartRef = useRef(0);
   const hasMovedRef = useRef(false);
+  const dragCleanupRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (dragCleanupRef.current) dragCleanupRef.current();
+    };
+  }, []);
 
   // Check scroll boundary state
   const updateScrollBounds = useCallback(() => {
@@ -147,6 +154,7 @@ const HorizontalScrollContainer = ({
       isMouseDownRef.current = false;
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      dragCleanupRef.current = null;
       setTimeout(() => {
         setIsDragging(false);
         hasMovedRef.current = false;
@@ -155,6 +163,10 @@ const HorizontalScrollContainer = ({
 
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    dragCleanupRef.current = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
   };
 
   // Block clicks if user dragged rather than clicked

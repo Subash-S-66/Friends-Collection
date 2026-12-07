@@ -18,6 +18,7 @@ const {
   isTrustedClientOrigin
 } = require('../utils/securityHelpers');
 const { hasValidImageMagicBytes } = require('../middleware/upload');
+const { boundedEditDistance, scoreTokenAgainstWords } = require('../utils/fuzzySearch');
 
 test('Unit Security Helpers: phone, pincode, address & email normalization', () => {
   assert.equal(normalizePhone('+91 98765-43210').phone10, '9876543210');
@@ -50,11 +51,12 @@ test('Unit Security Helpers: OTP HMAC hashing, CRLF stripping, ReDoS & XSS sanit
 
   assert.equal(sanitizeEmailHeader('Hello\r\nBcc: attacker@evil.com'), 'Hello Bcc: attacker@evil.com');
 
-  const dirtyHtml = '<p>Sale!</p><script>alert(1)</script><img src=x onerror="alert(2)"><a href="javascript:alert(3)">click</a>';
+  const dirtyHtml = '<p>Sale!</p><script>alert(1)</script><sc<script>ript>alert(1)</script><img src=x/onerror=alert(2)><a href="jav&#x61;script:alert(3)">click</a><div style="width:expression(alert(4))">x</div>';
   const cleanHtml = sanitizeCampaignHtml(dirtyHtml);
-  assert.equal(cleanHtml.includes('<script'), false);
-  assert.equal(cleanHtml.includes('onerror='), false);
-  assert.equal(cleanHtml.includes('javascript:'), false);
+  assert.equal(cleanHtml.toLowerCase().includes('<script'), false);
+  assert.equal(cleanHtml.toLowerCase().includes('onerror='), false);
+  assert.equal(cleanHtml.toLowerCase().includes('javascript:'), false);
+  assert.equal(cleanHtml.toLowerCase().includes('expression('), false);
   assert.equal(cleanHtml.includes('<p>Sale!</p>'), true);
 
   assert.equal(sanitizeHttpUrl('javascript:alert(1)', { allowRelative: true }), '');
@@ -84,4 +86,13 @@ test('Unit Upload Guard: validates real image magic bytes and rejects disguised 
   assert.equal(hasValidImageMagicBytes(exeBuffer), false);
   assert.equal(hasValidImageMagicBytes(jpegBuffer), true);
   assert.equal(hasValidImageMagicBytes(pngBuffer), true);
+});
+
+test('Unit Fuzzy Search: matches typos/prefixes like umbe & umberla -> Umbrella without ReDoS', () => {
+  assert.equal(boundedEditDistance('umberla', 'umbrella', 2) <= 2, true);
+  assert.equal(boundedEditDistance('umrella', 'umbrella', 2), 1);
+  assert.ok(scoreTokenAgainstWords('umbe', ['umbrella', 'anarkali', 'gown']) > 0);
+  assert.ok(scoreTokenAgainstWords('umberla', ['umbrella', 'dress']) > 0);
+  assert.ok(scoreTokenAgainstWords('kurthi', ['designer', 'kurti']) > 0);
+  assert.equal(scoreTokenAgainstWords('xy', ['umbrella', 'saree']), 0);
 });

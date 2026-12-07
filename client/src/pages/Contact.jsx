@@ -438,7 +438,7 @@ const Contact = () => {
                   title="Live Email Preview"
                   srcDoc={activePreview?.html || '<p style="padding:20px;text-align:center;">Preview loading...</p>'}
                   className="w-full h-full border-0"
-                  sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin"
+                  sandbox="allow-popups allow-popups-to-escape-sandbox"
                 />
               </div>
             </div>

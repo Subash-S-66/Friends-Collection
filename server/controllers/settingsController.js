@@ -156,9 +156,20 @@ exports.updateSetting = async (req, res, next) => {
       );
     }
 
+    let safeValue = value;
+    // Security guard: NEVER allow PUT /invoiceSettings to bypass the Email OTP gate for signatureImage
+    if (req.params.key === 'invoiceSettings' && value && typeof value === 'object') {
+      const existingInv = await Settings.findOne({ key: 'invoiceSettings' }).lean();
+      safeValue = {
+        ...value,
+        signatureImage: existingInv?.value?.signatureImage || '',
+        ...(existingInv?.value?.signatureUpdatedAt ? { signatureUpdatedAt: existingInv.value.signatureUpdatedAt } : {})
+      };
+    }
+
     const setting = await Settings.findOneAndUpdate(
       { key: req.params.key },
-      { value },
+      { value: safeValue },
       { upsert: true, new: true }
     );
 
@@ -343,14 +354,15 @@ exports.verifyAndSaveSignature = async (req, res, next) => {
     }
 
     const cleanOtp = otp.trim();
+    const now = new Date();
 
-    // Verify token
+    // Locate active signature-change token
     const tokenRecord = await VerificationToken.findOne({
       email: adminEmail,
       type: 'signature-change',
       used: false,
-      expiresAt: { $gt: new Date() }
-    }).sort({ createdAt: -1 });
+      expiresAt: { $gt: now }
+    }).sort({ createdAt: -1 }).lean();
 
     if (!tokenRecord) {
       return res.status(400).json({
@@ -359,37 +371,49 @@ exports.verifyAndSaveSignature = async (req, res, next) => {
     }
 
     const maxAttempts = tokenRecord.maxAttempts || securityConfig.otp.maxVerifyAttempts;
-    if ((tokenRecord.attempts || 0) >= maxAttempts) {
-      tokenRecord.used = true;
-      await tokenRecord.save();
+    // Atomically reserve an attempt slot before verifying HMAC hash (prevents concurrent brute-force race)
+    const claimed = await VerificationToken.findOneAndUpdate(
+      {
+        _id: tokenRecord._id,
+        used: false,
+        expiresAt: { $gt: now },
+        attempts: { $lt: maxAttempts }
+      },
+      { $inc: { attempts: 1 } },
+      { new: true }
+    );
+
+    if (!claimed) {
+      await VerificationToken.updateOne({ _id: tokenRecord._id, attempts: { $gte: maxAttempts } }, { $set: { used: true } });
       return res.status(400).json({
-        message: 'Too many incorrect attempts. This signature verification OTP has been invalidated for security. Please request a new code.'
+        message: 'Too many incorrect attempts or OTP expired. Please request a new code.'
       });
     }
 
-    const isMatch = verifyOtpHash(cleanOtp, tokenRecord.token, 'signature-change');
+    const isMatch = verifyOtpHash(cleanOtp, claimed.token, 'signature-change');
 
     if (!isMatch) {
-      tokenRecord.attempts = (tokenRecord.attempts || 0) + 1;
-      if (tokenRecord.attempts >= maxAttempts) {
-        tokenRecord.used = true;
-      }
-      await tokenRecord.save();
-
-      if (tokenRecord.attempts >= maxAttempts) {
+      if (claimed.attempts >= maxAttempts) {
+        await VerificationToken.updateOne({ _id: claimed._id }, { $set: { used: true } });
         return res.status(400).json({
           message: 'Too many incorrect attempts. This signature verification OTP has been invalidated for security. Please request a new code.'
         });
       }
-      const remaining = maxAttempts - tokenRecord.attempts;
+      const remaining = maxAttempts - claimed.attempts;
       return res.status(400).json({
         message: `Invalid OTP code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
       });
     }
 
-    // Mark token used
-    tokenRecord.used = true;
-    await tokenRecord.save();
+    // Atomically mark token used
+    const consumed = await VerificationToken.findOneAndUpdate(
+      { _id: claimed._id, used: false },
+      { $set: { used: true } },
+      { new: true }
+    );
+    if (!consumed) {
+      return res.status(400).json({ message: 'Signature OTP has already been consumed. Please request a new code.' });
+    }
 
     let newSignatureUrl = '';
 
@@ -398,7 +422,14 @@ exports.verifyAndSaveSignature = async (req, res, next) => {
     } else if (req.file && req.file.buffer) {
       newSignatureUrl = await uploadSignatureImage(req.file.buffer, req.file.originalname);
     } else if (req.body.signatureImage) {
-      newSignatureUrl = req.body.signatureImage;
+      const { sanitizeHttpUrl } = require('../utils/securityHelpers');
+      const rawSig = String(req.body.signatureImage).trim();
+      const isSafeDataImg = /^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i.test(rawSig) && rawSig.length < 2 * 1024 * 1024;
+      const safeHttpSig = sanitizeHttpUrl(rawSig, { allowRelative: true });
+      if (!isSafeDataImg && !safeHttpSig) {
+        return res.status(400).json({ message: 'Invalid signature image format.' });
+      }
+      newSignatureUrl = isSafeDataImg ? rawSig : safeHttpSig;
     } else {
       return res.status(400).json({ message: 'No signature image file or action provided.' });
     }
@@ -420,6 +451,7 @@ exports.verifyAndSaveSignature = async (req, res, next) => {
     );
 
     invalidateCache('/api/settings');
+    require('../utils/invoiceGenerator').invalidateInvoiceSettingsCache();
 
     res.json({
       success: true,

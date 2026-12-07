@@ -35,6 +35,7 @@ function invokeHandler(customProviders = null, customSecret = process.env.MAIL_R
 test('Mail Service Security & Failover: auth, anti-replay, CRLF guard, SMTP primary + fallback & Render relay client', async () => {
   const SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
   process.env.MAIL_RELAY_SECRET = SECRET;
+  process.env.SMTP_USER = 'test@example.com';
   process.env.SMTP_PASS = 'test-smtp-pass';
 
   let primaryCalls = 0;

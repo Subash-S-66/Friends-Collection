@@ -157,4 +157,24 @@ test('Auth & OTP Security: hashed OTPs, cooldown, attempt lock, non-enumeration 
   });
   assert.equal(usernameLogin.status, 200);
   assert.equal(usernameLogin.json.user.role, 'admin');
+
+  // 10. Google OAuth fails closed when GOOGLE_CLIENT_ID is unset or placeholder
+  const prevGoogleId = process.env.GOOGLE_CLIENT_ID;
+  const prevViteGoogleId = process.env.VITE_GOOGLE_CLIENT_ID;
+  delete process.env.GOOGLE_CLIENT_ID;
+  delete process.env.VITE_GOOGLE_CLIENT_ID;
+  const googleFailRes = await ctx.request('/api/auth/google', {
+    method: 'POST',
+    body: { accessToken: 'fake-token' }
+  });
+  assert.equal(googleFailRes.status, 503);
+  process.env.GOOGLE_CLIENT_ID = 'your_google_client_id_here';
+  const googlePlaceholderRes = await ctx.request('/api/auth/google', {
+    method: 'POST',
+    body: { accessToken: 'fake-token' }
+  });
+  assert.equal(googlePlaceholderRes.status, 503);
+  if (prevGoogleId !== undefined) process.env.GOOGLE_CLIENT_ID = prevGoogleId;
+  else delete process.env.GOOGLE_CLIENT_ID;
+  if (prevViteGoogleId !== undefined) process.env.VITE_GOOGLE_CLIENT_ID = prevViteGoogleId;
 });

@@ -45,7 +45,13 @@ const securityConfig = {
     requestWindowMinutes: parsePositiveInt(process.env.OTP_REQUEST_WINDOW_MINUTES, 15),
     ipHourlyLimit: parsePositiveInt(process.env.OTP_IP_HOURLY_LIMIT, 15),
     ipDailyLimit: parsePositiveInt(process.env.OTP_IP_DAILY_LIMIT, 40),
-    hashSecret: process.env.OTP_HASH_SECRET || process.env.JWT_SECRET || 'dev-otp-secret-change-in-prod'
+    hashSecret: (() => {
+      const secret = process.env.OTP_HASH_SECRET || process.env.JWT_SECRET;
+      if (!secret && process.env.NODE_ENV === 'production') {
+        throw new Error('SECURITY FATAL: OTP_HASH_SECRET or JWT_SECRET must be configured in production.');
+      }
+      return secret || 'dev-otp-secret-local-only';
+    })()
   },
 
   // Login & Account Lockout
@@ -54,7 +60,7 @@ const securityConfig = {
     accountLockMinutes: parsePositiveInt(process.env.AUTH_ACCOUNT_LOCK_MINUTES, 15),
     minPasswordLength: parsePositiveInt(process.env.AUTH_MIN_PASSWORD_LENGTH, 6),
     maxPasswordLength: parsePositiveInt(process.env.AUTH_MAX_PASSWORD_LENGTH, 128),
-    jwtExpiry: process.env.JWT_EXPIRY || '7d'
+    jwtExpiry: process.env.JWT_EXPIRE || process.env.JWT_EXPIRY || '7d'
   },
 
   // Global Email Quota & Monitoring
@@ -97,8 +103,8 @@ const securityConfig = {
 
   // In-Memory Rate Limiting
   rateLimit: {
-    generalWindowMs: parsePositiveInt(process.env.RATE_LIMIT_GENERAL_WINDOW_MS, 15 * 60 * 1000),
-    generalMax: parsePositiveInt(process.env.RATE_LIMIT_GENERAL_MAX, 300)
+    generalWindowMs: parsePositiveInt(process.env.RATE_LIMIT_GENERAL_WINDOW_MS || process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
+    generalMax: parsePositiveInt(process.env.RATE_LIMIT_GENERAL_MAX || process.env.RATE_LIMIT_MAX_REQUESTS, 300)
   }
 };
 

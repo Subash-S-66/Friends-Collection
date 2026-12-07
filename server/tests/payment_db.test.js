@@ -342,4 +342,109 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
     headers: { Authorization: `Bearer ${adminToken}` }
   });
   assert.equal(redosAttempt.status, 200);
+
+  // 7. Typo-tolerant Fuzzy Search (umbe / umberla -> Umbrella) & inactive exclusion
+  const umbCat = await Category.create({ name: 'Umbrella Kurtis', slug: 'umbrella-kurtis', gender: 'women', isActive: true });
+  await Product.create({
+    title: 'Umbrella Anarkali Gown',
+    slug: 'umbrella-anarkali-gown',
+    description: 'Flowing festive gown',
+    price: 2200,
+    images: ['https://example.com/umb.jpg'],
+    category: umbCat._id,
+    gender: 'women',
+    stock: 4,
+    isActive: true
+  });
+  await Product.create({
+    title: 'Hidden Umbrella Skirt',
+    slug: 'hidden-umbrella-skirt',
+    description: 'Should never appear',
+    price: 900,
+    images: ['https://example.com/hid.jpg'],
+    category: umbCat._id,
+    gender: 'women',
+    stock: 4,
+    isActive: false
+  });
+  const { invalidateSearchIndex } = require('../utils/fuzzySearch');
+  invalidateSearchIndex();
+
+  const suggUmbe = await ctx.request('/api/products/search/suggestions?q=umbe');
+  assert.equal(suggUmbe.status, 200);
+  assert.ok(suggUmbe.json.products.some((p) => p.title === 'Umbrella Anarkali Gown'));
+  assert.equal(suggUmbe.json.products.some((p) => p.title === 'Hidden Umbrella Skirt'), false);
+  assert.ok(suggUmbe.json.categories.some((c) => c.name === 'Umbrella Kurtis'));
+
+  const shopUmberla = await ctx.request('/api/products?search=umberla');
+  assert.equal(shopUmberla.status, 200);
+  assert.equal(shopUmberla.json.fuzzyMatched, true);
+  assert.ok(shopUmberla.json.products.some((p) => p.title === 'Umbrella Anarkali Gown'));
+
+  // 8. Admin invoiceSettings PUT preserves existing signatureImage (OTP gate cannot be bypassed)
+  const Settings = require('../models/Settings');
+  await Settings.updateOne(
+    { key: 'invoiceSettings' },
+    { $set: { key: 'invoiceSettings', value: { storeName: 'Friends Collection', signatureImage: '/uploads/verified-sig.png' } } },
+    { upsert: true }
+  );
+  const putInvoiceRes = await ctx.request('/api/settings/admin/invoiceSettings', {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: { value: { storeName: 'Friends Collection Updated', signatureImage: '/uploads/forged-sig.png' } }
+  });
+  assert.equal(putInvoiceRes.status, 200);
+  const savedInv = await Settings.findOne({ key: 'invoiceSettings' }).lean();
+  assert.equal(savedInv.value.signatureImage, '/uploads/verified-sig.png');
+
+  // 9. Partial Razorpay refund keeps order active and does NOT restore all inventory
+  const partialCreate = await ctx.request('/api/payment/create-order', {
+    method: 'POST',
+    body: {
+      items: [{ product: testProduct._id, quantity: 1 }],
+      customer: {
+        name: 'Partial Buyer',
+        phone: '9876543211',
+        email: 'partial@example.com',
+        address: { street: '45 Anna Salai', city: 'Chennai', state: 'Tamil Nadu', pincode: '600001' }
+      }
+    }
+  });
+  assert.equal(partialCreate.status, 200);
+  const pRzpOrderId = partialCreate.json.razorpayOrderId;
+  const pPayId = 'pay_partial_' + crypto.randomBytes(4).toString('hex');
+  mockPayments.set(pPayId, {
+    id: pPayId,
+    order_id: pRzpOrderId,
+    status: 'captured',
+    amount: partialCreate.json.amount,
+    currency: 'INR',
+    method: 'upi'
+  });
+  const pVerify = await ctx.request('/api/payment/verify', {
+    method: 'POST',
+    body: {
+      razorpay_order_id: pRzpOrderId,
+      razorpay_payment_id: pPayId,
+      razorpay_signature: signRazorpayPayment(pRzpOrderId, pPayId)
+    }
+  });
+  assert.equal(pVerify.status, 200);
+  const stockAfterPurchase = (await Product.findById(testProduct._id)).stock;
+
+  const partialRefundRes = await ctx.request(`/api/payment/admin/refund/${pRzpOrderId}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: { amountPaise: 20000, reason: 'Partial goodwill adjustment' }
+  });
+  assert.equal(partialRefundRes.status, 200);
+  const updatedPartialOrder = await Order.findOne({
+    $or: [{ orderId: pRzpOrderId }, { 'paymentDetails.razorpayOrderId': pRzpOrderId }]
+  });
+  assert.equal(updatedPartialOrder.paymentStatus, 'refund_processing');
+  assert.equal(updatedPartialOrder.paymentDetails.refundAmount, 200);
+  assert.equal(updatedPartialOrder.stockRestored, false);
+  assert.notEqual(updatedPartialOrder.status, 'cancelled');
+  const stockAfterPartial = (await Product.findById(testProduct._id)).stock;
+  assert.equal(stockAfterPartial, stockAfterPurchase);
 });

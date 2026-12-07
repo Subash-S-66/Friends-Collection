@@ -193,8 +193,15 @@ export const CartProvider = ({ children }) => {
       if (Array.isArray(res.data?.items)) {
         const serverItems = res.data.items;
 
+        const currentNow = latestItemsRef.current || [];
+        // Abort merge if local cart changed mid-flight (prevents clobbering concurrent add/remove actions)
+        const unchanged =
+          currentNow.length === currentLocal.length &&
+          currentNow.every((c, idx) => isSameCartItem(c, currentLocal[idx]) && (c.quantity || 1) === (currentLocal[idx].quantity || 1));
+        if (!unchanged) return;
+
         // Merge: update live stock & prices for existing items, but NEVER delete items that exist locally!
-        const merged = currentLocal.map((localItem) => {
+        const merged = currentNow.map((localItem) => {
           const serverMatch = serverItems.find((s) => isSameCartItem(s, localItem));
           if (serverMatch) {
             const isOutOfStock = Boolean(serverMatch.isOutOfStock || serverMatch.stock <= 0);
@@ -203,6 +210,7 @@ export const CartProvider = ({ children }) => {
               stock: serverMatch.stock,
               isOutOfStock,
               price: serverMatch.price,
+              gstRate: serverMatch.gstRate ?? localItem.gstRate ?? null,
               quantity: isOutOfStock ? 1 : Math.min(localItem.quantity || 1, serverMatch.stock || 1),
               title: serverMatch.title || localItem.title,
               image: serverMatch.image || localItem.image,
@@ -235,7 +243,7 @@ export const CartProvider = ({ children }) => {
     }
   }, []);
 
-  const addToCart = useCallback((product, quantity = 1, size = '', color = '') => {
+  const addToCart = useCallback((product, quantity = 1, size = '', color = '', { openDrawer = true } = {}) => {
     if (!product) return false;
 
     const isNoSize = product.hasSizes === false ||
@@ -314,91 +322,97 @@ export const CartProvider = ({ children }) => {
       color: resolvedColor
     };
 
-    setItems((prev) => {
-      // Find existing item by exact product ID + size + color
-      const existingIndex = prev.findIndex((item) => isSameCartItem(item, targetItem));
+    const resolvedPrice =
+      product.salePrice !== null && product.salePrice !== undefined && Number(product.salePrice) > 0
+        ? Number(product.salePrice)
+        : Number(product.price);
+    const resolvedGstRate =
+      product.gstRate !== undefined && product.gstRate !== null && product.gstRate !== '' && !isNaN(Number(product.gstRate))
+        ? Number(product.gstRate)
+        : null;
 
-      let nextItems;
-      if (existingIndex >= 0) {
-        const currentQty = prev[existingIndex].quantity || 0;
-        if (currentQty >= itemStock) {
-          toast(`Maximum available stock reached (${itemStock} in stock)`, {
-            icon: 'ℹ️'
-          });
-          return prev;
-        }
-
-        nextItems = [...prev];
-        nextItems[existingIndex] = {
-          ...nextItems[existingIndex],
+    const currentItems = latestItemsRef.current || [];
+    const existingIndex = currentItems.findIndex((item) => isSameCartItem(item, targetItem));
+    let nextItems;
+    if (existingIndex >= 0) {
+      const currentQty = currentItems[existingIndex].quantity || 0;
+      if (currentQty >= itemStock) {
+        toast(`Maximum available stock reached (${itemStock} in stock)`, {
+          icon: 'ℹ️'
+        });
+        return false;
+      }
+      nextItems = [...currentItems];
+      nextItems[existingIndex] = {
+        ...nextItems[existingIndex],
+        price: resolvedPrice,
+        originalPrice: Number(product.price) || nextItems[existingIndex].originalPrice,
+        gstRate: resolvedGstRate,
+        stock: itemStock,
+        isOutOfStock: false,
+        image: resolvedVariantImage || nextItems[existingIndex].image,
+        quantity: Math.min(itemStock, currentQty + quantity),
+        acceptCashOnDelivery: product.acceptCashOnDelivery !== false
+      };
+    } else {
+      nextItems = [
+        ...currentItems,
+        {
+          product: prodId,
+          title: product.title,
+          price: resolvedPrice,
+          originalPrice: Number(product.price),
+          gstRate: resolvedGstRate,
+          size: resolvedSize,
+          color: resolvedColor,
+          quantity: Math.min(itemStock, quantity),
+          image: resolvedVariantImage,
+          slug: product.slug,
           stock: itemStock,
           isOutOfStock: false,
-          image: resolvedVariantImage || nextItems[existingIndex].image,
-          quantity: Math.min(itemStock, currentQty + quantity),
           acceptCashOnDelivery: product.acceptCashOnDelivery !== false
-        };
-      } else {
-        // Distinct size, distinct color, or new product -> add as separate line item!
-        nextItems = [
-          ...prev,
-          {
-            product: prodId,
-            title: product.title,
-            price: product.salePrice || product.price,
-            originalPrice: product.price,
-            size: resolvedSize,
-            color: resolvedColor,
-            quantity: Math.min(itemStock, quantity),
-            image: resolvedVariantImage,
-            slug: product.slug,
-            stock: itemStock,
-            isOutOfStock: false,
-            acceptCashOnDelivery: product.acceptCashOnDelivery !== false
-          }
-        ];
-      }
+        }
+      ];
+    }
 
-      syncToCloud(nextItems);
-      return nextItems;
-    });
+    latestItemsRef.current = nextItems;
+    setItems(nextItems);
+    syncToCloud(nextItems);
 
-    // Open shopping bag immediately in 0ms
-    setIsCartOpen(true);
+    if (openDrawer) {
+      setIsCartOpen(true);
+    }
     return true;
   }, [syncToCloud]);
 
   const updateQuantity = useCallback((index, quantity) => {
     if (quantity < 1) return;
-    setItems((prev) => {
-      const updated = [...prev];
-      if (!updated[index]) return prev;
-
-      const maxStock =
-        updated[index].stock !== undefined && updated[index].stock !== null
-          ? Number(updated[index].stock)
-          : 99;
-
-      if (maxStock <= 0) {
-        toast.error('This item is currently out of stock.', { icon: '⚠️' });
-        return prev;
-      }
-
-      updated[index] = {
-        ...updated[index],
-        quantity: Math.min(maxStock, quantity)
-      };
-
-      syncToCloud(updated);
-      return updated;
-    });
+    const current = latestItemsRef.current || [];
+    if (!current[index]) return;
+    const maxStock =
+      current[index].stock !== undefined && current[index].stock !== null
+        ? Number(current[index].stock)
+        : 99;
+    if (maxStock <= 0) {
+      toast.error('This item is currently out of stock.', { icon: '⚠️' });
+      return;
+    }
+    const updated = [...current];
+    updated[index] = {
+      ...updated[index],
+      quantity: Math.min(maxStock, quantity)
+    };
+    latestItemsRef.current = updated;
+    setItems(updated);
+    syncToCloud(updated);
   }, [syncToCloud]);
 
   const removeItem = useCallback((index) => {
-    setItems((prev) => {
-      const updated = prev.filter((_, i) => i !== index);
-      syncToCloud(updated);
-      return updated;
-    });
+    const current = latestItemsRef.current || [];
+    const updated = current.filter((_, i) => i !== index);
+    latestItemsRef.current = updated;
+    setItems(updated);
+    syncToCloud(updated);
   }, [syncToCloud]);
 
   const clearCart = useCallback(() => {

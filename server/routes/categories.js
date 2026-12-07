@@ -17,12 +17,14 @@ const { validateUploadedImages } = require('../middleware/upload');
 const { productListLimiter, uploadLimiter, adminLimiter } = require('../middleware/rateLimiter');
 const { cacheMiddleware, invalidateCache } = require('../utils/cache');
 const { flushCategoryHelperCache } = require('../utils/settingsHelper');
+const { invalidateSearchIndex } = require('../utils/fuzzySearch');
 
 // Auto-invalidation middleware when admin mutates categories
 const flushCategoryCache = (req, res, next) => {
   res.on('finish', () => {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       flushCategoryHelperCache();
+      invalidateSearchIndex();
       invalidateCache('/api/categories');
       invalidateCache('/api/categories/tree');
       invalidateCache('/api/products/homepage-bundle');

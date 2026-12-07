@@ -13,6 +13,7 @@ import {
 } from 'react-icons/hi';
 import toast from 'react-hot-toast';
 import API from '../utils/api';
+import { getImageUrl } from '../utils/formatters';
 import { useConfirm } from '../context/ConfirmContext';
 import InvoiceView, { DEFAULT_INVOICE_SETTINGS } from '../components/InvoiceView';
 
@@ -626,7 +627,7 @@ const InvoiceSettingsManager = () => {
                     {invoiceForm.signatureImage ? (
                       <div className="bg-white p-2 rounded-xl border border-neutral-200 shadow-2xs shrink-0">
                         <img
-                          src={invoiceForm.signatureImage}
+                          src={getImageUrl(invoiceForm.signatureImage)}
                           alt="Current Authorized Signature"
                           className="h-12 max-w-[140px] object-contain"
                         />

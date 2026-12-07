@@ -27,12 +27,14 @@ const {
   adminLimiter
 } = require('../middleware/rateLimiter');
 const { cacheMiddleware, invalidateCache } = require('../utils/cache');
+const { invalidateSearchIndex } = require('../utils/fuzzySearch');
 
 // Auto-invalidation middleware when admin mutates products
 const flushProductCache = (req, res, next) => {
   res.on('finish', () => {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       invalidateCache('/api/products');
+      invalidateSearchIndex();
     }
   });
   next();

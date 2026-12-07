@@ -19,7 +19,7 @@ import {
 } from 'react-icons/hi';
 import toast from 'react-hot-toast';
 import API from '../utils/api';
-import { getImageUrl, handleImageError } from '../utils/formatters';
+import { getImageUrl, handleImageError, sanitizeRichHtml, sanitizeSafeUrl } from '../utils/formatters';
 
 // Pre-built Festival and Sale Templates
 const FESTIVAL_TEMPLATES = [
@@ -218,10 +218,11 @@ const CampaignManager = () => {
     return () => clearInterval(interval);
   }, [campaigns]);
 
-  // Sync editor innerHTML when template or bodyHtml changes externally
+  // Sync editor innerHTML safely when template or bodyHtml changes externally
   useEffect(() => {
-    if (editorRef.current && editorRef.current.innerHTML !== bodyHtml) {
-      editorRef.current.innerHTML = bodyHtml;
+    const sanitized = sanitizeRichHtml(bodyHtml || '');
+    if (editorRef.current && editorRef.current.innerHTML !== sanitized) {
+      editorRef.current.innerHTML = sanitized;
     }
   }, [bodyHtml]);
 
@@ -237,9 +238,10 @@ const CampaignManager = () => {
     setCouponCode(tpl.couponCode || '');
     setCtaText(tpl.ctaText);
     setCtaUrl(tpl.ctaUrl);
-    setBodyHtml(tpl.bodyHtml);
+    const sanitizedBody = sanitizeRichHtml(tpl.bodyHtml || '');
+    setBodyHtml(sanitizedBody);
     if (editorRef.current) {
-      editorRef.current.innerHTML = tpl.bodyHtml;
+      editorRef.current.innerHTML = sanitizedBody;
     }
     toast.success(`Loaded "${tpl.name}" template!`, { icon: '✨' });
   };
@@ -332,10 +334,10 @@ const CampaignManager = () => {
 
   // Save campaign (create or update)
   const handleSaveCampaign = async (status = 'draft') => {
-    if (saving) return;
+    if (saving) return null;
     if (!title || !subject || !bodyHtml) {
       toast.error('Please enter Campaign Title, Subject, and Content');
-      return;
+      return null;
     }
 
     setSaving(true);
@@ -346,7 +348,7 @@ const CampaignManager = () => {
       badgeText,
       headline,
       bannerImage,
-      bodyHtml,
+      bodyHtml: sanitizeRichHtml(bodyHtml),
       ctaText,
       ctaUrl,
       couponCode,
@@ -355,18 +357,22 @@ const CampaignManager = () => {
     };
 
     try {
+      let savedId = editingId;
       if (editingId) {
         await API.put(`/campaigns/admin/${editingId}`, payload);
         toast.success('Campaign updated successfully!');
       } else {
         const res = await API.post('/campaigns/admin', payload);
-        setEditingId(res.data._id);
+        savedId = res.data._id;
+        setEditingId(savedId);
         toast.success('Campaign saved as draft!');
       }
       fetchCampaigns();
+      return savedId;
     } catch (err) {
       console.error('Save error:', err);
       toast.error(err.response?.data?.message || 'Failed to save campaign');
+      return null;
     } finally {
       setSaving(false);
     }
@@ -414,9 +420,11 @@ const CampaignManager = () => {
   // Send Live Campaign Blast to All Recipients
   const handleSendBlast = async () => {
     if (sendingBlast) return;
-    if (!editingId) {
-      // Auto-save first
-      await handleSaveCampaign();
+    let campaignId = editingId;
+    if (!campaignId) {
+      // Auto-save first and capture newly created ID directly (avoid stale React closure)
+      campaignId = await handleSaveCampaign();
+      if (!campaignId) return;
     }
 
     const targetDesc =
@@ -432,7 +440,6 @@ const CampaignManager = () => {
 
     setSendingBlast(true);
     try {
-      const campaignId = editingId;
       const res = await API.post(`/campaigns/admin/send/${campaignId}`);
       toast.success(res.data.message || 'Campaign blast dispatched successfully!', {
         icon: '🚀',
@@ -460,9 +467,10 @@ const CampaignManager = () => {
     setCtaText(c.ctaText || 'Explore Collection');
     setCtaUrl(c.ctaUrl || 'https://friends-collection.vercel.app/shop');
     setTargetAudience(c.targetAudience || 'all');
-    setBodyHtml(c.bodyHtml || '');
+    const sanitizedBody = sanitizeRichHtml(c.bodyHtml || '');
+    setBodyHtml(sanitizedBody);
     if (editorRef.current) {
-      editorRef.current.innerHTML = c.bodyHtml || '';
+      editorRef.current.innerHTML = sanitizedBody;
     }
     window.scrollTo({ top: 300, behavior: 'smooth' });
   };
@@ -1042,15 +1050,11 @@ const CampaignManager = () => {
                   </h3>
                 )}
 
-                {/* Formatted HTML Body (Sanitized preview) */}
+                {/* Formatted HTML Body (DOMParser-sanitized preview) */}
                 <div
                   className="text-xs sm:text-sm text-[#44403C] leading-relaxed space-y-3"
                   dangerouslySetInnerHTML={{
-                    __html: (bodyHtml || '')
-                      .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base|form|svg)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-                      .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base|form|svg)\b[^>]*\/?>/gi, '')
-                      .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-                      .replace(/(href|src)\s*=\s*(["']?)\s*(javascript:|vbscript:|data:text\/html)/gi, '$1=$2#blocked:')
+                    __html: sanitizeRichHtml(bodyHtml || '')
                   }}
                 />
 
@@ -1073,7 +1077,7 @@ const CampaignManager = () => {
                 {ctaText && (
                   <div className="text-center pt-2">
                     <a
-                      href={ctaUrl}
+                      href={sanitizeSafeUrl(ctaUrl, { allowRelative: true }) || '/shop'}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-block py-3.5 px-8 rounded-full bg-gradient-to-r from-[#4A0E17] to-[#681824] text-white text-xs font-bold uppercase tracking-wider shadow-lg border border-[#D4AF37] hover:opacity-95 transition-all"

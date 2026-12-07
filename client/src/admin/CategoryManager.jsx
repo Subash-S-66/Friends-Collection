@@ -1309,7 +1309,15 @@ const CategoryManager = () => {
         <div className="space-y-6">
           {parentCategories
             .filter((p) => {
-              if (genderFilter !== 'all' && p.gender !== genderFilter) return false;
+              if (searchTerm.trim()) {
+                const q = searchTerm.toLowerCase();
+                const matchesSelf = p.name?.toLowerCase().includes(q) || p.slug?.toLowerCase().includes(q);
+                const matchesSub = getSubcategories(p._id).some(
+                  (s) => s.name?.toLowerCase().includes(q) || s.slug?.toLowerCase().includes(q)
+                );
+                if (!matchesSelf && !matchesSub) return false;
+              }
+              if (genderFilter !== 'all' && p.gender !== genderFilter && p.gender !== 'all') return false;
               if (statusFilter === 'active' && !p.isActive) return false;
               if (statusFilter === 'inactive' && p.isActive) return false;
               return true;

@@ -51,7 +51,7 @@ const DynamicAlertModal = () => {
       type === 'otp-error' ||
       type === 'otp-verify-error' ||
       type === 'storage-error';
-    if (!isOpen || !isTimedType || secondsLeft <= 0) return;
+    if (!isOpen || !isTimedType) return;
 
     const timer = setInterval(() => {
       setSecondsLeft((prev) => {
@@ -64,7 +64,7 @@ const DynamicAlertModal = () => {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isOpen, type, secondsLeft]);
+  }, [isOpen, type]);
 
   // Format seconds into MM:SS
   const formatTime = (secs) => {

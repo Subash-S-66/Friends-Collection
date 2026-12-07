@@ -3,7 +3,8 @@ const Product = require('../models/Product');
 const Category = require('../models/Category');
 const { uploadAndProcessImage, deleteMultipleCloudinaryImages } = require('../config/cloudinary');
 const { getHiddenDepartments, getExcludedCategoryIds } = require('../utils/settingsHelper');
-const { escapeRegex, parsePagination } = require('../utils/securityHelpers');
+const { escapeRegex, parsePagination, sanitizeHttpUrl } = require('../utils/securityHelpers');
+const { fuzzySearchCatalog } = require('../utils/fuzzySearch');
 const { logAudit } = require('../utils/auditLogger');
 
 /**
@@ -133,10 +134,10 @@ exports.getProducts = async (req, res, next) => {
       query.sizes = { $in: [size] };
     }
 
-    // Search
-    if (search && search.trim()) {
-      const cleanSearch = search.trim();
-      const escaped = cleanSearch.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+    // Search (fast exact substring first, bounded to 60 chars)
+    const trimmedSearch = search && typeof search === 'string' ? search.trim().slice(0, 60) : '';
+    if (trimmedSearch) {
+      const escaped = escapeRegex(trimmedSearch);
       const regex = new RegExp(escaped, 'i');
       query.$or = [
         { title: regex },
@@ -165,7 +166,7 @@ exports.getProducts = async (req, res, next) => {
     else if (sort === 'popular') sortOption = { views: -1 };
     else if (sort === 'newest') sortOption = { createdAt: -1 };
 
-    const [total, products] = await Promise.all([
+    let [total, products] = await Promise.all([
       Product.countDocuments(query),
       Product.find(query)
         .select('-description')
@@ -177,11 +178,40 @@ exports.getProducts = async (req, res, next) => {
         .lean()
     ]);
 
+    let fuzzyMatched = false;
+    if (total === 0 && trimmedSearch.length >= 2) {
+      const fuzzy = await fuzzySearchCatalog({
+        queryText: trimmedSearch,
+        filters: {
+          hiddenDepartments,
+          excludedCatIds,
+          qGender: gender && gender !== 'all' ? gender.toLowerCase() : '',
+          categoryId: typeof query.category === 'string' || query.category?._bsontype ? String(query.category) : '',
+          subcategoryId: typeof query.subcategory === 'string' || query.subcategory?._bsontype ? String(query.subcategory) : '',
+          inStock: inStock === 'true',
+          color: color || '',
+          size: size || '',
+          minPrice: minPrice ? Number(minPrice) : null,
+          maxPrice: maxPrice ? Number(maxPrice) : null,
+          tag: tag || ''
+        },
+        sort: sort || 'relevance',
+        skip,
+        limit
+      });
+      if (fuzzy.total > 0) {
+        total = fuzzy.total;
+        products = fuzzy.products;
+        fuzzyMatched = true;
+      }
+    }
+
     res.json({
       products,
       page,
       pages: Math.ceil(total / limit),
-      total
+      total,
+      ...(fuzzyMatched ? { fuzzyMatched: true } : {})
     });
   } catch (error) {
     next(error);
@@ -193,7 +223,7 @@ exports.getProducts = async (req, res, next) => {
 exports.getSearchSuggestions = async (req, res, next) => {
   try {
     const hiddenDepartments = await getHiddenDepartments();
-    const q = (req.query.q || '').trim();
+    const q = (req.query.q || '').trim().slice(0, 60);
 
     // Default popular suggestions excluding any hidden department
     const defaultSuggestions = [
@@ -236,7 +266,7 @@ exports.getSearchSuggestions = async (req, res, next) => {
       });
     }
 
-    const escaped = q.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+    const escaped = escapeRegex(q);
     const regex = new RegExp(escaped, 'i');
 
     const productQuery = {
@@ -267,7 +297,7 @@ exports.getSearchSuggestions = async (req, res, next) => {
       categoryQuery._id = { $nin: excludedCatIds };
     }
 
-    const [products, categories, totalCount] = await Promise.all([
+    let [products, categories, totalCount] = await Promise.all([
       Product.find(productQuery)
         .populate('category', 'name slug gender')
         .populate('subcategory', 'name slug')
@@ -284,12 +314,49 @@ exports.getSearchSuggestions = async (req, res, next) => {
       Product.countDocuments(productQuery)
     ]);
 
+    // Lightweight in-memory fuzzy/typo-tolerant fallback when exact matches are scarce
+    let fuzzyMatched = false;
+    if (q.length >= 2 && (products.length < 4 || categories.length === 0)) {
+      const fuzzy = await fuzzySearchCatalog({
+        queryText: q,
+        filters: { hiddenDepartments, excludedCatIds },
+        skip: 0,
+        limit: 6,
+        includeCategories: categories.length < 4,
+        categoryLimit: 4
+      });
+
+      if (fuzzy.products.length > 0) {
+        const seenProdIds = new Set(products.map((p) => String(p._id)));
+        for (const fp of fuzzy.products) {
+          if (products.length >= 6) break;
+          if (!seenProdIds.has(String(fp._id))) {
+            products.push(fp);
+            seenProdIds.add(String(fp._id));
+            fuzzyMatched = true;
+          }
+        }
+        totalCount = Math.max(totalCount, fuzzy.total);
+      }
+
+      if (fuzzy.categories.length > 0 && categories.length < 4) {
+        const seenCatIds = new Set(categories.map((c) => String(c._id)));
+        for (const fc of fuzzy.categories) {
+          if (categories.length >= 4) break;
+          if (!seenCatIds.has(String(fc._id))) {
+            categories.push(fc);
+            seenCatIds.add(String(fc._id));
+          }
+        }
+      }
+    }
+
     // Extract relevant matching tags/keywords
     const suggestionsSet = new Set();
     products.forEach((p) => {
       if (Array.isArray(p.tags)) {
         p.tags.forEach((t) => {
-          if (t && t.toLowerCase().includes(q.toLowerCase())) {
+          if (t && (t.toLowerCase().includes(q.toLowerCase()) || fuzzyMatched)) {
             suggestionsSet.add(t);
           }
         });
@@ -301,7 +368,8 @@ exports.getSearchSuggestions = async (req, res, next) => {
       categories,
       total: totalCount,
       suggestions: Array.from(suggestionsSet).slice(0, 4),
-      query: q
+      query: q,
+      ...(fuzzyMatched ? { fuzzyMatched: true } : {})
     });
   } catch (error) {
     next(error);
@@ -621,9 +689,18 @@ exports.createProduct = async (req, res, next) => {
     if (!Number.isFinite(cleanPrice) || cleanPrice <= 0) {
       return res.status(400).json({ message: 'Product price must be a positive number.' });
     }
-    const cleanSalePrice = salePrice ? Number(salePrice) : null;
+    const cleanSalePrice = (salePrice !== undefined && salePrice !== null && salePrice !== '' && salePrice !== 'null')
+      ? Number(salePrice)
+      : null;
     if (cleanSalePrice !== null && (!Number.isFinite(cleanSalePrice) || cleanSalePrice <= 0)) {
       return res.status(400).json({ message: 'Sale price must be a positive number.' });
+    }
+    if (!category || !mongoose.isValidObjectId(category)) {
+      return res.status(400).json({ message: 'Valid category ID is required.' });
+    }
+    const cleanSubcategory = subcategory && subcategory !== 'null' && subcategory !== '' ? subcategory : null;
+    if (cleanSubcategory && !mongoose.isValidObjectId(cleanSubcategory)) {
+      return res.status(400).json({ message: 'Invalid subcategory ID.' });
     }
 
     let parsedGstRate = null;
@@ -694,7 +771,7 @@ exports.createProduct = async (req, res, next) => {
       salePrice: cleanSalePrice,
       images: uploadedImages,
       category,
-      subcategory: subcategory && subcategory !== 'null' && subcategory !== '' ? subcategory : null,
+      subcategory: cleanSubcategory,
       gender: gender || 'women',
       hasSizes: parsedHasSizes,
       sizes: parsedSizes,
@@ -762,9 +839,18 @@ exports.updateProduct = async (req, res, next) => {
 
     if (title) product.title = String(title).trim().slice(0, 200);
     if (description !== undefined) product.description = description;
-    if (category) product.category = category;
+    if (category) {
+      if (!mongoose.isValidObjectId(category)) {
+        return res.status(400).json({ message: 'Invalid category ID.' });
+      }
+      product.category = category;
+    }
     if (subcategory !== undefined) {
-      product.subcategory = subcategory && subcategory !== 'null' && subcategory !== '' ? subcategory : null;
+      const cleanSub = subcategory && subcategory !== 'null' && subcategory !== '' ? subcategory : null;
+      if (cleanSub && !mongoose.isValidObjectId(cleanSub)) {
+        return res.status(400).json({ message: 'Invalid subcategory ID.' });
+      }
+      product.subcategory = cleanSub;
     }
     if (gender) product.gender = gender;
     if (hasSizes !== undefined) {
@@ -783,7 +869,9 @@ exports.updateProduct = async (req, res, next) => {
     }
     if (colors) product.colors = Array.isArray(colorsRes.data) ? colorsRes.data : [];
 
-    let keepImages = Array.isArray(existingRes.data) ? existingRes.data : [];
+    const keepImages = (Array.isArray(existingRes.data) ? existingRes.data : [])
+      .map((u) => sanitizeHttpUrl(u, { allowRelative: true }))
+      .filter(Boolean);
     const newImageUrls = [];
     if (req.files && req.files.length > 0) {
       for (const file of req.files) {

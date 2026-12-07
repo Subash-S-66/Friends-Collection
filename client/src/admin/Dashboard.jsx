@@ -111,6 +111,16 @@ const Dashboard = () => {
   };
 
   const handleQuickStatusChange = async (orderId, newStatus) => {
+    if (newStatus === 'cancelled') {
+      const ok = await confirm({
+        title: 'Cancel Order?',
+        message: 'Are you sure you want to cancel this order and restore inventory?',
+        type: 'danger',
+        confirmText: 'Yes, Cancel Order',
+        cancelText: 'Keep Order'
+      });
+      if (!ok) return;
+    }
     try {
       await API.put(`/orders/admin/${orderId}/status`, { status: newStatus });
       toast.success(`Order status updated to ${newStatus}`);
@@ -552,10 +562,24 @@ const Dashboard = () => {
                     className={`inline-block px-2 py-1 rounded text-[10px] font-bold ${
                       order.paymentStatus === 'paid'
                         ? 'bg-emerald-100 text-emerald-800'
+                        : order.paymentStatus === 'refunded'
+                        ? 'bg-neutral-200 text-neutral-800'
+                        : order.paymentStatus === 'refund_processing'
+                        ? 'bg-amber-100 text-amber-900'
+                        : order.paymentStatus === 'failed'
+                        ? 'bg-red-100 text-red-800'
                         : 'bg-amber-100 text-amber-900'
                     }`}
                   >
-                    {order.paymentStatus === 'paid' ? 'Paid' : 'Payment Pending'}
+                    {order.paymentStatus === 'paid'
+                      ? 'Paid'
+                      : order.paymentStatus === 'refunded'
+                      ? 'Refunded'
+                      : order.paymentStatus === 'refund_processing'
+                      ? 'Refund in Progress'
+                      : order.paymentStatus === 'failed'
+                      ? 'Failed'
+                      : 'Payment Pending'}
                   </span>
                 </div>
               </div>
@@ -634,10 +658,24 @@ const Dashboard = () => {
                         className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
                           order.paymentStatus === 'paid'
                             ? 'bg-emerald-100 text-emerald-800'
+                            : order.paymentStatus === 'refunded'
+                            ? 'bg-neutral-200 text-neutral-800'
+                            : order.paymentStatus === 'refund_processing'
+                            ? 'bg-amber-100 text-amber-900'
+                            : order.paymentStatus === 'failed'
+                            ? 'bg-red-100 text-red-800'
                             : 'bg-amber-100 text-amber-900'
                         }`}
                       >
-                        {order.paymentStatus === 'paid' ? 'Paid' : 'Payment Pending'}
+                        {order.paymentStatus === 'paid'
+                          ? 'Paid'
+                          : order.paymentStatus === 'refunded'
+                          ? 'Refunded'
+                          : order.paymentStatus === 'refund_processing'
+                          ? 'Refund in Progress'
+                          : order.paymentStatus === 'failed'
+                          ? 'Failed'
+                          : 'Payment Pending'}
                       </span>
                     </td>
                     <td className="py-4 px-6 text-neutral-500 whitespace-nowrap">

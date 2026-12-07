@@ -107,7 +107,7 @@ export default function HomepageCurationManager() {
         const [settingsRes, catsRes, prodsRes] = await Promise.all([
           API.get('/settings').catch(() => ({ data: {} })),
           API.get('/categories/admin/all').catch(() => ({ data: [] })),
-          API.get('/products/admin/all?limit=150').catch(() => ({ data: { products: [] } }))
+          API.get('/products/admin/all?limit=100').catch(() => ({ data: { products: [] } }))
         ]);
 
         const rawCuration = settingsRes.data?.homepageCuration;

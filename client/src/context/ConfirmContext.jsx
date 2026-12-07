@@ -40,6 +40,10 @@ export const ConfirmProvider = ({ children }) => {
 
   // Standard confirmation prompt (returns Promise<boolean>)
   const confirm = useCallback((options = {}) => {
+    if (resolverRef.current) {
+      resolverRef.current(false);
+      resolverRef.current = null;
+    }
     return new Promise((resolve) => {
       resolverRef.current = resolve;
       setConfirmState({

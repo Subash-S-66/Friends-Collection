@@ -98,7 +98,11 @@ const ProductDetail = () => {
         if (isCancelled) return;
         const prod = res.data;
         setCachedProduct(slug, prod);
-        initProductState(prod);
+        if (!cached) {
+          initProductState(prod);
+        } else {
+          setProduct(prod);
+        }
         setLoading(false);
       })
       .catch((error) => {
@@ -355,7 +359,7 @@ const ProductDetail = () => {
     setIsProcessing(true);
     try {
       const finalSize = getFinalSize();
-      const success = addToCart(product, quantity, finalSize, selectedColor);
+      const success = addToCart(product, quantity, finalSize, selectedColor, { openDrawer: false });
       if (success !== false) {
         navigate('/checkout');
       }

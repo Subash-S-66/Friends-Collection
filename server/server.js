@@ -13,7 +13,7 @@ const compression = require('compression');
 const connectDB = require('./config/db');
 const securityConfig = require('./config/securityConfig');
 const errorHandler = require('./middleware/errorHandler');
-const { generalLimiter } = require('./middleware/rateLimiter');
+const { generalLimiter, uploadStaticLimiter } = require('./middleware/rateLimiter');
 const { isTrustedClientOrigin } = require('./utils/securityHelpers');
 
 // Connect to MongoDB when run directly (test suites manage isolated DB connections)
@@ -77,6 +77,33 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
+// CSRF Defense for SameSite=None Cookie Auth:
+// If a state-changing request carries an HttpOnly session cookie without a Bearer header,
+// require a trusted Origin/Referer header AND reject form-urlencoded cross-site posts.
+app.use('/api', (req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  if (req.path === '/payment/webhook') return next();
+
+  const hasBearer = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+  const hasSessionCookie = Boolean(req.cookies && req.cookies.token);
+
+  if (hasSessionCookie && !hasBearer) {
+    const originHeader = req.headers.origin || req.headers.referer || '';
+    if (!originHeader || !isTrustedClientOrigin(originHeader)) {
+      return res.status(403).json({
+        message: 'Cross-site request rejected: missing or untrusted Origin header for cookie-authenticated session.'
+      });
+    }
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.startsWith('application/x-www-form-urlencoded') || contentType.startsWith('text/plain')) {
+      return res.status(415).json({
+        message: 'Unsupported form content type for authenticated API requests.'
+      });
+    }
+  }
+  return next();
+});
+
 // NoSQL Injection & Prototype Pollution Sanitization (Strips operators starting with $ or containing ., and blocked prototype keys)
 const sanitizeInput = (obj) => {
   if (!obj || typeof obj !== 'object') return obj;
@@ -119,12 +146,27 @@ app.use((req, res, next) => {
 // Ultra-Fast Gzip/Brotli Compression
 app.use(compression({ threshold: 1024 }));
 
+// Cached active banner image list so missing /uploads/* paths never hammer MongoDB with per-404 regexes
+let cachedBannerImages = [];
+let cachedBannerImagesAt = 0;
+const getCachedBannerImages = async () => {
+  const now = Date.now();
+  if (now - cachedBannerImagesAt < 60 * 1000) return cachedBannerImages;
+  try {
+    const Banner = require('./models/Banner');
+    const docs = await Banner.find({}).select('image').lean();
+    cachedBannerImages = docs.map((d) => String(d.image || '').toLowerCase()).filter(Boolean);
+    cachedBannerImagesAt = now;
+  } catch {}
+  return cachedBannerImages;
+};
+
 // Serve uploaded files with high-speed caching & fallback
 app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
   maxAge: '7d',
   etag: true
 }));
-app.use('/uploads', async (req, res) => {
+app.use('/uploads', uploadStaticLimiter, async (req, res) => {
   const reqPath = req.path || '';
   const referer = req.headers.referer || '';
   const isBannerPath =
@@ -133,15 +175,13 @@ app.use('/uploads', async (req, res) => {
 
   let isBanner = isBannerPath;
   if (!isBanner) {
-    try {
-      const Banner = require('./models/Banner');
-      const cleanPath = reqPath.replace(/^\//, '');
-      if (cleanPath) {
-        const safePathRegex = cleanPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const existsInBanners = await Banner.exists({ image: { $regex: safePathRegex, $options: 'i' } });
-        if (existsInBanners) isBanner = true;
+    const cleanPath = reqPath.replace(/^\/+/, '').toLowerCase();
+    if (cleanPath) {
+      const bannerImages = await getCachedBannerImages();
+      if (bannerImages.some((img) => img.includes(cleanPath))) {
+        isBanner = true;
       }
-    } catch (e) {}
+    }
   }
 
   const fallbackFile = isBanner ? 'fallback-banner.png' : 'card.png';
@@ -269,10 +309,6 @@ if (require.main === module) {
     console.error('Unhandled Rejection:', reason?.message || reason);
   });
 
-  process.on('uncaughtException', (err) => {
-    console.error('Uncaught Exception:', err?.message || err);
-  });
-
   const PORT = process.env.PORT || 5000;
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`\n🚀 Friends Collections Server running on port ${PORT}`);
@@ -282,8 +318,13 @@ if (require.main === module) {
   });
 
   // Graceful shutdown on SIGTERM / SIGINT (for container / cloud host restarts)
-  const handleGracefulShutdown = (signal) => {
+  let shuttingDown = false;
+  const handleGracefulShutdown = (signal, exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`\n🛑 ${signal} received. Initiating graceful server shutdown...`);
+    const forceTimer = setTimeout(() => process.exit(exitCode || 1), 8000);
+    if (forceTimer.unref) forceTimer.unref();
     server.close(async () => {
       console.log('HTTP server closed.');
       try {
@@ -292,12 +333,17 @@ if (require.main === module) {
       } catch (e) {
         console.error('Error closing MongoDB connection:', e);
       }
-      process.exit(0);
+      process.exit(exitCode);
     });
   };
 
-  process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
-  process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
+  process.on('uncaughtException', (err) => {
+    console.error('Uncaught Exception (shutting down safely):', err?.message || err);
+    handleGracefulShutdown('uncaughtException', 1);
+  });
+
+  process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM', 0));
+  process.on('SIGINT', () => handleGracefulShutdown('SIGINT', 0));
 }
 
 module.exports = app;

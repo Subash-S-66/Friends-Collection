@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: friends-collection-api
+    name: friends-collection
     runtime: node
     plan: free
     region: oregon
@@ -13,6 +13,36 @@ services:
         value: production
       - key: PORT
         value: 10000
+      - key: TRUST_PROXY
+        sync: false
+      - key: OTP_HASH_SECRET
+        sync: false
+      - key: JWT_EXPIRE
+        sync: false
+      - key: ADMIN_JWT_EXPIRE
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: SUPPORT_EMAIL
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET

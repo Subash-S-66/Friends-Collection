@@ -1289,6 +1289,20 @@ const OrderManager = () => {
                     )}
                   </div>
                 </div>
+
+                {/* Tracking URL */}
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-neutral-700 mb-1">
+                    Custom Courier Tracking URL <span className="font-normal text-neutral-400">(Optional — auto-filled if blank)</span>
+                  </label>
+                  <input
+                    type="url"
+                    value={trackingUrl}
+                    onChange={(e) => setTrackingUrl(e.target.value)}
+                    placeholder="https://www.delhivery.com/track/package/..."
+                    className="w-full px-3 py-2 rounded-xl border border-neutral-300 text-xs focus:ring-2 focus:ring-primary focus:outline-none bg-white"
+                  />
+                </div>
               </div>
 
               {/* Milestone update message */}

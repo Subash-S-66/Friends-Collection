@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import API from '../utils/api';
 
 const ThemeContext = createContext();
@@ -230,15 +230,20 @@ export const ThemeProvider = ({ children }) => {
     }
   };
 
-  const applyPreset = async (presetId) => {
+  const applyPreset = useCallback(async (presetId) => {
     const preset = THEME_PRESETS[presetId];
     if (preset) {
       return await changeTheme(preset);
     }
-  };
+  }, [theme]);
+
+  const contextValue = useMemo(
+    () => ({ theme, changeTheme, applyPreset, presets: THEME_PRESETS, loading }),
+    [theme, applyPreset, loading]
+  );
 
   return (
-    <ThemeContext.Provider value={{ theme, changeTheme, applyPreset, presets: THEME_PRESETS, loading }}>
+    <ThemeContext.Provider value={contextValue}>
       {children}
     </ThemeContext.Provider>
   );

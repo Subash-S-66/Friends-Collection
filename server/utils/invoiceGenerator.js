@@ -27,6 +27,11 @@ let cachedInvoiceSettings = null;
 let lastInvoiceSettingsFetch = 0;
 const INVOICE_SETTINGS_TTL_MS = 60 * 1000;
 
+function invalidateInvoiceSettingsCache() {
+  cachedInvoiceSettings = null;
+  lastInvoiceSettingsFetch = 0;
+}
+
 /**
  * Retrieve saved invoice settings from MongoDB, falling back to boutique defaults
  */
@@ -781,5 +786,6 @@ module.exports = {
   generateInvoicePdf,
   getExpectedDeliveryRange,
   getInvoiceSettings,
+  invalidateInvoiceSettingsCache,
   DEFAULT_INVOICE_SETTINGS
 };

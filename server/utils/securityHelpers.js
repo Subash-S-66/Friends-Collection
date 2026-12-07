@@ -156,16 +156,49 @@ const escapeHtml = (str) => {
 };
 
 /**
- * Sanitizes rich HTML for email campaigns / previews by removing executable scripts,
- * embedded objects, inline JS event handlers, and javascript:/data: URIs.
+ * Sanitizes rich HTML for email campaigns / previews iteratively to defeat nested-tag,
+ * slash-attribute, style-expression, and entity-encoded javascript:/data: XSS bypasses.
  */
 const sanitizeCampaignHtml = (html) => {
   if (!html || typeof html !== 'string') return '';
-  return html
-    .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base|form|svg)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-    .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base|form|svg)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src|action|formaction)\s*=\s*(["']?)\s*(javascript:|vbscript:|data:text\/html)/gi, '$1=$2#blocked:');
+  let out = html;
+  let prev;
+  // Iteratively strip dangerous paired & void tags until fixed-point (blocks <scri<script></script>pt>)
+  do {
+    prev = out;
+    out = out
+      .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base|form|svg|style)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+      .replace(/<\s*\/?\s*(script|iframe|object|embed|applet|meta|link|base|form|svg|style)\b[^>]*\/?>/gi, '');
+  } while (out !== prev);
+
+  // Strip event handlers (handles whitespace or '/' delimiters like <details/open/ontoggle=...>)
+  out = out.replace(/([\s/])on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '$1');
+
+  // Decode numeric/hex HTML entities in URL attributes before checking scheme against javascript:/vbscript:/data:text/html
+  out = out.replace(
+    /(href|src|action|formaction|xlink:href|poster|srcset)\s*=\s*(["']?)([\s\S]*?)(\2)(?=[\s/>]|$)/gi,
+    (full, attr, quote, val) => {
+      const decoded = val
+        .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCharCode(parseInt(h, 16) || 0))
+        .replace(/&#(\d+);?/g, (_, d) => String.fromCharCode(parseInt(d, 10) || 0))
+        .replace(/[\s\u0000-\u001f]+/g, '')
+        .toLowerCase();
+      if (/^(javascript:|vbscript:|data:text\/html|data:application\/)/i.test(decoded)) {
+        return `${attr}=${quote}#blocked:${quote}`;
+      }
+      return full;
+    }
+  );
+
+  // Neutralize CSS expression() or javascript: url() inside inline style attributes
+  out = out.replace(/style\s*=\s*(["'])([\s\S]*?)\1/gi, (_, quote, styleVal) => {
+    const cleaned = styleVal
+      .replace(/expression\s*\([^)]*\)/gi, '')
+      .replace(/url\s*\(\s*["']?\s*(javascript:|vbscript:|data:text\/html)[^)]*\)/gi, 'url(#blocked)');
+    return `style=${quote}${cleaned}${quote}`;
+  });
+
+  return out;
 };
 
 /**

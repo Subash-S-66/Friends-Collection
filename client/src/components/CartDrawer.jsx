@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   HiOutlineX,
   HiPlus,
@@ -28,7 +28,6 @@ const CartDrawer = () => {
     subtotal,
     isCartOpen,
     setIsCartOpen,
-    refreshCartStock,
     freeShippingThreshold,
     settingsLoaded
   } = useCart();

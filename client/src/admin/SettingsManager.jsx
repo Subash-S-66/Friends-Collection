@@ -42,9 +42,11 @@ const SettingsManager = () => {
     }
   }, [searchParams, navigate]);
 
-  // Tab control from URL (?tab=theming, departments, announcement, shipping, contact)
+  // Tab control from URL (?tab=theming, homepage_curation, departments, announcement, shipping, contact, security)
+  const VALID_TABS = new Set(['theming', 'homepage_curation', 'departments', 'announcement', 'shipping', 'contact', 'security']);
   const rawTab = searchParams.get('tab') || 'theming';
-  const currentTab = rawTab === 'hero' ? 'announcement' : rawTab;
+  const mappedTab = rawTab === 'hero' ? 'announcement' : rawTab;
+  const currentTab = VALID_TABS.has(mappedTab) ? mappedTab : 'theming';
   const handleTabChange = (tabId) => {
     setSearchParams({ tab: tabId });
   };
@@ -323,24 +325,20 @@ const SettingsManager = () => {
         value: { amount: Number(shippingFee), freeAbove: Number(freeAbove) },
       });
       // Also update invoiceSettings gstPercentage and update local cache
-      try {
-        const curRes = await API.get('/settings');
-        if (curRes.data) {
-          setCachedSettings(curRes.data);
-        }
-        const invSettings = curRes.data?.invoiceSettings || {};
-        await API.put('/settings/admin/invoiceSettings', {
-          value: {
-            ...invSettings,
-            gstPercentage: Number(storeGstRate) || 0
-          }
-        });
-      } catch (invErr) {
-        console.warn('Could not sync gstPercentage to invoiceSettings:', invErr);
+      const curRes = await API.get('/settings');
+      if (curRes.data) {
+        setCachedSettings(curRes.data);
       }
+      const invSettings = curRes.data?.invoiceSettings || {};
+      await API.put('/settings/admin/invoiceSettings', {
+        value: {
+          ...invSettings,
+          gstPercentage: Number(storeGstRate) || 0
+        }
+      });
       toast.success('Shipping & GST tax settings saved!');
-    } catch {
-      toast.error('Failed to update shipping rules');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to update shipping or GST settings');
     } finally {
       setSavingShipping(false);
     }
@@ -943,6 +941,16 @@ const SettingsManager = () => {
                 className="w-full px-4 py-2.5 rounded-xl border border-neutral-200 text-xs focus:ring-2 focus:ring-primary"
               />
             </div>
+            <div>
+              <label className="block text-xs font-bold text-neutral-700 mb-1">Instagram Handle</label>
+              <input
+                type="text"
+                value={storeInstagram}
+                onChange={(e) => setStoreInstagram(e.target.value)}
+                placeholder="friends_collection_in"
+                className="w-full px-4 py-2.5 rounded-xl border border-neutral-200 text-xs focus:ring-2 focus:ring-primary"
+              />
+            </div>
           </div>
 
           <div className="text-right pt-2">
@@ -974,7 +982,7 @@ const SettingsManager = () => {
                     Security & Active Session Governance
                   </h2>
                   <p className="text-xs text-neutral-500">
-                    Dual-layer HttpOnly cookie protection, 24-hour token expiration, and database-backed session invalidation
+                    Token-version revocation, 24-hour admin token expiration, and CSRF-protected session controls
                   </p>
                 </div>
               </div>
@@ -989,10 +997,10 @@ const SettingsManager = () => {
               <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200">
                 <div className="flex items-center gap-2 text-xs font-bold text-neutral-800 mb-1">
                   <HiOutlineLockClosed className="w-4 h-4 text-emerald-600" />
-                  Dual-Layer Auth (HttpOnly)
+                  Signed JWT & CSRF Guard
                 </div>
                 <p className="text-[11px] text-neutral-500 leading-relaxed">
-                  Tokens are protected via HttpOnly, Secure, SameSite cookies to mitigate token theft via XSS or browser extensions.
+                  API calls authenticate using HS256-signed Bearer tokens and strict origin checks for cookie sessions.
                 </p>
               </div>
 

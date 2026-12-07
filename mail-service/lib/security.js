@@ -23,10 +23,10 @@ function isValidEmail(raw) {
 
 function timingSafeEqualStr(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  // Hash both inputs with SHA-256 so buffer length never leaks secret length via early return
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
 }
 
 function purgeOldEntries(now) {
@@ -108,6 +108,14 @@ function verifyRelayRequest(req, rawBodyStr) {
   if (seenNonces.has(nonce)) {
     return { ok: false, status: 409, message: 'Duplicate replay request rejected.' };
   }
+  if (seenNonces.size >= 10000) {
+    purgeOldEntries(now);
+    while (seenNonces.size >= 10000) {
+      const oldestNonce = seenNonces.keys().next().value;
+      if (!oldestNonce) break;
+      seenNonces.delete(oldestNonce);
+    }
+  }
   seenNonces.set(nonce, now + maxDriftMs * 2);
 
   return { ok: true };
@@ -151,6 +159,9 @@ function validateAndSanitizeMailPayload(body) {
   }
 
   const from = body.from ? sanitizeHeader(body.from) : undefined;
+  if (from && !isValidEmail(from)) {
+    return { ok: false, status: 400, message: 'Invalid from email address.' };
+  }
   const replyTo = body.replyTo ? sanitizeHeader(body.replyTo) : undefined;
   if (replyTo && !isValidEmail(replyTo)) {
     return { ok: false, status: 400, message: 'Invalid replyTo email address.' };
@@ -198,9 +209,12 @@ function sendJson(res, status, payload) {
 }
 
 module.exports = {
-  sendJson,
   sanitizeHeader,
+  extractEmail,
+  isValidEmail,
+  timingSafeEqualStr,
   checkRelayRateLimit,
   verifyRelayRequest,
-  validateAndSanitizeMailPayload
+  validateAndSanitizeMailPayload,
+  sendJson
 };

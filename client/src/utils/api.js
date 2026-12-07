@@ -29,6 +29,9 @@ API.interceptors.response.use(
     if (error.response?.status === 401) {
       localStorage.removeItem('fc_token');
       localStorage.removeItem('fc_user');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fc:auth-expired'));
+      }
     }
 
     // 1. Timeout / Aborted Error: prevent infinite spinning and prompt user to try again

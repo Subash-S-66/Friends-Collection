@@ -24,12 +24,25 @@ class MemoryRateLimitStore {
     const now = Date.now();
     const existing = this.hits.get(namespaced);
     if (!existing || existing.resetTime <= now) {
-      if (this.hits.size > 50000) this.hits.clear();
+      if (this.hits.size >= 50000) {
+        // Purge expired buckets first; only evict oldest keys if still at cap (never wipe active counters globally)
+        for (const [k, v] of this.hits.entries()) {
+          if (v.resetTime <= now) this.hits.delete(k);
+        }
+        while (this.hits.size >= 50000) {
+          const oldestKey = this.hits.keys().next().value;
+          if (!oldestKey) break;
+          this.hits.delete(oldestKey);
+        }
+      }
       const entry = { count: 1, resetTime: now + this.windowMs };
       this.hits.set(namespaced, entry);
       return { totalHits: 1, resetTime: new Date(entry.resetTime) };
     }
     existing.count += 1;
+    // Refresh insertion order for LRU behavior
+    this.hits.delete(namespaced);
+    this.hits.set(namespaced, existing);
     return { totalHits: existing.count, resetTime: new Date(existing.resetTime) };
   }
 
@@ -122,13 +135,13 @@ const createConcurrencyLimiter = ({ name = 'op', maxConcurrent = 3, keyFn = (req
   };
 };
 
-// Compound Key Builders
+// Compound Key Builders (never trust unauthenticated client-supplied sessionId)
 const ipPlusEmailKey = (req) => {
   const email = getEmailFromReq(req);
   return email ? `${getTrustedIp(req)}:e:${email}` : getTrustedIp(req);
 };
 const ipPlusUserKey = (req) => {
-  const uid = req.user?._id ? String(req.user._id) : req.body?.sessionId || 'anon';
+  const uid = req.user?._id ? String(req.user._id) : 'anon';
   return `${getTrustedIp(req)}:u:${uid}`;
 };
 const ipPlusPhoneKey = (req) => {
@@ -136,12 +149,13 @@ const ipPlusPhoneKey = (req) => {
   return phone ? `${getTrustedIp(req)}:p:${phone}` : getTrustedIp(req);
 };
 const phoneOnlyKey = (req) => getPhoneFromReq(req) || getTrustedIp(req);
-const destinationKey = (req) => {
-  const phone = getPhoneFromReq(req);
-  if (phone) return `p:${phone}`;
+const emailDestinationKey = (req) => {
   const email = getEmailFromReq(req);
-  if (email) return `e:${email}`;
-  return `ip:${getTrustedIp(req)}`;
+  return email ? `${getTrustedIp(req)}:e:${email}` : `ip:${getTrustedIp(req)}`;
+};
+const phoneDestinationKey = (req) => {
+  const phone = getPhoneFromReq(req);
+  return phone ? `${getTrustedIp(req)}:p:${phone}` : `ip:${getTrustedIp(req)}`;
 };
 
 // All Endpoint Rate Limit Policies (Phase 7)
@@ -169,12 +183,29 @@ const loginLimiter = createLimiter({
   failClosed: true
 });
 
+const loginIpLimiter = createLimiter({
+  name: 'login_ip',
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: 'Too many sign-in attempts from this network. Please wait 15 minutes before trying again.',
+  failClosed: true
+});
+
 const otpSendLimiter = createLimiter({
   name: 'otp_send_dest',
   windowMs: securityConfig.otp.requestWindowMinutes * 60 * 1000,
   max: securityConfig.otp.maxRequestsPerWindow,
-  keyGenerator: destinationKey,
-  message: 'Too many OTP requests for this destination. Please wait before requesting another code.',
+  keyGenerator: emailDestinationKey,
+  message: 'Too many OTP requests for this email. Please wait before requesting another code.',
+  failClosed: true
+});
+
+const otpPhoneSendLimiter = createLimiter({
+  name: 'otp_send_phone',
+  windowMs: securityConfig.otp.requestWindowMinutes * 60 * 1000,
+  max: securityConfig.otp.maxRequestsPerWindow,
+  keyGenerator: phoneDestinationKey,
+  message: 'Too many COD OTP requests for this number. Please wait before requesting another code.',
   failClosed: true
 });
 
@@ -200,6 +231,14 @@ const otpVerifyLimiter = createLimiter({
   max: 12,
   keyGenerator: ipPlusEmailKey,
   message: 'Too many verification attempts. Please request a fresh code after waiting.',
+  failClosed: true
+});
+
+const otpVerifyIpLimiter = createLimiter({
+  name: 'otp_verify_ip',
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: 'Too many verification attempts from this network. Please slow down and try again later.',
   failClosed: true
 });
 
@@ -365,16 +404,26 @@ const webhookLimiter = createLimiter({
   max: 120
 });
 
+const uploadStaticLimiter = createLimiter({
+  name: 'upload_static',
+  windowMs: 60 * 1000,
+  max: 120,
+  message: 'Too many media asset requests. Please wait a moment.'
+});
+
 module.exports = {
   generalLimiter,
   authLimiter,
   otpLimiter,
   registerLimiter,
   loginLimiter,
+  loginIpLimiter,
   otpSendLimiter,
+  otpPhoneSendLimiter,
   otpSendIpHourlyLimiter,
   otpSendIpDailyLimiter,
   otpVerifyLimiter,
+  otpVerifyIpLimiter,
   forgotPasswordLimiter,
   passwordResetLimiter,
   productSearchLimiter,
@@ -393,6 +442,7 @@ module.exports = {
   profileUpdateLimiter,
   adminLimiter,
   uploadLimiter,
+  uploadStaticLimiter,
   pdfLimiter,
   contactLimiter,
   webhookLimiter,

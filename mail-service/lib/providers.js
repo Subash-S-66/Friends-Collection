@@ -1,10 +1,15 @@
 const nodemailer = require('nodemailer');
+const { extractEmail } = require('./security');
 
 let cachedTransporter = null;
 
+function getSmtpUser() {
+  return process.env.SMTP_USER || process.env.ADMIN_EMAIL || '';
+}
+
 function getSmtpTransporter() {
   if (cachedTransporter) return cachedTransporter;
-  const user = process.env.SMTP_USER || process.env.ADMIN_EMAIL;
+  const user = getSmtpUser();
   const pass = process.env.SMTP_PASS;
   if (!user || !pass) return null;
 
@@ -15,9 +20,9 @@ function getSmtpTransporter() {
     auth: { user, pass },
     disableFileAccess: true,
     disableUrlAccess: true,
-    connectionTimeout: 8000,
-    greetingTimeout: 6000,
-    socketTimeout: 10000
+    connectionTimeout: 5000,
+    greetingTimeout: 4000,
+    socketTimeout: 6000
   });
   return cachedTransporter;
 }
@@ -27,10 +32,11 @@ async function sendViaSmtp(mail) {
   if (!transporter) {
     throw new Error('SMTP credentials not configured');
   }
+  const smtpUser = getSmtpUser();
   const from =
     mail.from ||
     process.env.EMAIL_FROM ||
-    `"${process.env.BUSINESS_NAME || 'Friends Collections'}" <${process.env.SMTP_USER}>`;
+    `"${process.env.BUSINESS_NAME || 'Friends Collections'}" <${smtpUser}>`;
   const info = await transporter.sendMail({
     from,
     to: mail.to,
@@ -51,8 +57,9 @@ async function sendViaBrevo(mail) {
   const senderName = process.env.BUSINESS_NAME || 'Friends Collections';
   const toList = String(mail.to)
     .split(',')
-    .map((e) => ({ email: e.trim() }))
-    .filter((x) => x.email);
+    .map((e) => extractEmail(e))
+    .filter(Boolean)
+    .map((email) => ({ email }));
 
   const payload = {
     sender: { name: senderName, email: senderEmail },
@@ -82,7 +89,7 @@ async function sendViaBrevo(mail) {
       'content-type': 'application/json'
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(8000)
+    signal: AbortSignal.timeout(5000)
   });
 
   if (!resp.ok) {
@@ -119,7 +126,7 @@ async function sendViaResend(mail) {
       'Content-Type': 'application/json'
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(8000)
+    signal: AbortSignal.timeout(5000)
   });
 
   if (!resp.ok) {

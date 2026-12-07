@@ -375,12 +375,13 @@ exports.placeOrder = async (req, res, next) => {
         });
       }
       const challengeKey = `cod:${phoneInfo.phone10}`;
+      const now = new Date();
       const otpRecord = await VerificationToken.findOne({
         email: challengeKey,
         type: 'cod-verify',
         used: false,
-        expiresAt: { $gt: new Date() }
-      }).sort({ createdAt: -1 });
+        expiresAt: { $gt: now }
+      }).sort({ createdAt: -1 }).lean();
 
       if (!otpRecord) {
         return res.status(400).json({
@@ -389,18 +390,28 @@ exports.placeOrder = async (req, res, next) => {
         });
       }
       const maxAtt = otpRecord.maxAttempts || securityConfig.otp.maxVerifyAttempts;
-      if ((otpRecord.attempts || 0) >= maxAtt) {
-        otpRecord.used = true;
-        await otpRecord.save();
+      // Atomically claim one verification attempt slot before comparing HMAC hash
+      const claimedOtp = await VerificationToken.findOneAndUpdate(
+        {
+          _id: otpRecord._id,
+          used: false,
+          expiresAt: { $gt: now },
+          attempts: { $lt: maxAtt }
+        },
+        { $inc: { attempts: 1 } },
+        { new: true }
+      );
+      if (!claimedOtp) {
+        await VerificationToken.updateOne({ _id: otpRecord._id, attempts: { $gte: maxAtt } }, { $set: { used: true } });
         return res.status(400).json({
           requiresCodOtp: true,
-          message: 'Too many invalid COD OTP attempts. Please request a new code.'
+          message: 'Too many invalid COD OTP attempts or code already used. Please request a new code.'
         });
       }
-      if (!verifyOtpHash(codOtp, otpRecord.token, 'cod-verify')) {
-        otpRecord.attempts = (otpRecord.attempts || 0) + 1;
-        if (otpRecord.attempts >= maxAtt) otpRecord.used = true;
-        await otpRecord.save();
+      if (!verifyOtpHash(codOtp, claimedOtp.token, 'cod-verify')) {
+        if (claimedOtp.attempts >= maxAtt) {
+          await VerificationToken.updateOne({ _id: claimedOtp._id }, { $set: { used: true } });
+        }
         await recordRiskOutcome({
           phone10: phoneInfo.phone10,
           email: customer.email,
@@ -409,11 +420,22 @@ exports.placeOrder = async (req, res, next) => {
         });
         return res.status(400).json({
           requiresCodOtp: true,
-          message: `Invalid COD verification code. ${Math.max(0, maxAtt - otpRecord.attempts)} attempt(s) remaining.`
+          message: claimedOtp.attempts >= maxAtt
+            ? 'Too many invalid COD OTP attempts. Please request a new code.'
+            : `Invalid COD verification code. ${Math.max(0, maxAtt - claimedOtp.attempts)} attempt(s) remaining.`
         });
       }
-      otpRecord.used = true;
-      await otpRecord.save();
+      const consumedOtp = await VerificationToken.findOneAndUpdate(
+        { _id: claimedOtp._id, used: false },
+        { $set: { used: true } },
+        { new: true }
+      );
+      if (!consumedOtp) {
+        return res.status(400).json({
+          requiresCodOtp: true,
+          message: 'COD verification code was already used. Please request a new code.'
+        });
+      }
       codOtpVerified = true;
     }
 
@@ -429,12 +451,10 @@ exports.placeOrder = async (req, res, next) => {
 
     let orderUserId = req.user ? req.user._id : null;
     if (!orderUserId) {
+      // Link only by verified account email (never by unverified phone number)
       const matchUser = await User.findOne({
-        $or: [
-          { phone: phoneInfo.phone10 },
-          { phone: phoneInfo.e164 },
-          { email: customer.email }
-        ]
+        email: customer.email,
+        isVerified: true
       }).select('_id').lean();
       if (matchUser) orderUserId = matchUser._id;
     }
@@ -526,16 +546,11 @@ exports.placeOrder = async (req, res, next) => {
 exports.getMyOrders = async (req, res, next) => {
   try {
     const cleanEmail = (req.user.email || '').toLowerCase().trim();
-    const cleanPhone = (req.user.phone || '').replace(/\D/g, '').slice(-10);
 
+    // Authorize strictly by owning user._id or verified account email (prevents unverified phone IDOR)
     const orConditions = [{ user: req.user._id }];
-    if (cleanEmail) orConditions.push({ 'customer.email': cleanEmail });
-    if (cleanPhone && cleanPhone.length === 10) {
-      orConditions.push({
-        'customer.phone': {
-          $in: [cleanPhone, `+91${cleanPhone}`, `+91 ${cleanPhone}`, `91${cleanPhone}`, `0${cleanPhone}`]
-        }
-      });
+    if (cleanEmail && req.user.isVerified !== false) {
+      orConditions.push({ 'customer.email': cleanEmail });
     }
 
     const orders = await Order.find({ $or: orConditions })
@@ -648,9 +663,8 @@ exports.getOrdersByPhone = async (req, res, next) => {
     ];
 
     const isAdmin = req.user && req.user.role === 'admin';
-    const userPhone = (req.user?.phone || '').replace(/\D/g, '').slice(-10);
     const userEmail = (req.user?.email || '').toLowerCase().trim();
-    const isPhoneOwner = Boolean(userPhone && userPhone === cleanPhone);
+    const isVerifiedEmail = req.user?.isVerified !== false;
 
     const phoneFilter = {
       $or: [
@@ -659,8 +673,8 @@ exports.getOrdersByPhone = async (req, res, next) => {
       ]
     };
 
-    // Non-admins can only view orders tied to their account, email, or verified user phone
-    const query = isAdmin || isPhoneOwner
+    // Non-admins can only view orders tied strictly to their user account or verified account email
+    const query = isAdmin
       ? phoneFilter
       : {
           $and: [
@@ -668,7 +682,7 @@ exports.getOrdersByPhone = async (req, res, next) => {
             {
               $or: [
                 { user: req.user._id },
-                ...(userEmail ? [{ 'customer.email': userEmail }] : [])
+                ...(userEmail && isVerifiedEmail ? [{ 'customer.email': userEmail }] : [])
               ]
             }
           ]
@@ -715,7 +729,10 @@ exports.cancelOrder = async (req, res, next) => {
     const isAdmin = req.user && req.user.role === 'admin';
     const isOwner =
       (req.user && order.user && req.user._id.toString() === order.user.toString()) ||
-      (req.user?.email && order.customer?.email && req.user.email.toLowerCase() === order.customer.email.toLowerCase());
+      (req.user?.isVerified !== false &&
+        req.user?.email &&
+        order.customer?.email &&
+        req.user.email.toLowerCase() === order.customer.email.toLowerCase());
     const orderPhone = (order.customer?.phone || '').replace(/\D/g, '').slice(-10);
     const isPhoneVerified = Boolean(bodyPhone && bodyPhone.length === 10 && bodyPhone === orderPhone);
 
@@ -735,19 +752,29 @@ exports.cancelOrder = async (req, res, next) => {
       });
     }
 
+    const isPaidOnlineOrder = order.paymentMethod === 'razorpay' && order.paymentStatus === 'paid';
+    const cancelSet = {
+      status: 'cancelled',
+      stockRestored: true
+    };
+    if (order.paymentMethod === 'cod') {
+      cancelSet['codVerification.deliveryOutcome'] = 'cancelled';
+    } else if (isPaidOnlineOrder) {
+      const note = `[Customer Cancel] Prepaid order cancelled by customer (${reason}). Refund review required.`;
+      cancelSet.paymentNotes = order.paymentNotes ? `${order.paymentNotes}\n${note}` : note;
+    }
+
     // Atomic transition guard to prevent double stock restoration on concurrent requests
     const updatedOrder = await Order.findOneAndUpdate(
       { _id: order._id, status: { $ne: 'cancelled' }, stockRestored: { $ne: true } },
       {
-        $set: {
-          status: 'cancelled',
-          stockRestored: true,
-          'codVerification.deliveryOutcome': 'cancelled'
-        },
+        $set: cancelSet,
         $push: {
           'tracking.statusHistory': {
             status: 'cancelled',
-            message: `Order cancelled (${reason}).`,
+            message: isPaidOnlineOrder
+              ? `Order cancelled (${reason}). Paid amount will be reviewed for refund.`
+              : `Order cancelled (${reason}).`,
             location: 'Boutique Showroom',
             timestamp: new Date()
           }
@@ -773,12 +800,19 @@ exports.cancelOrder = async (req, res, next) => {
       action: 'CUSTOMER_CANCEL_ORDER',
       targetType: 'order',
       targetId: updatedOrder.orderId,
-      details: { reason }
+      details: { reason, isPaidOnlineOrder }
     });
 
     const respObj = updatedOrder.toObject();
     delete respObj.securityAudit;
-    res.json({ success: true, message: 'Order cancelled and inventory restored.', order: respObj });
+    res.json({
+      success: true,
+      refundPending: isPaidOnlineOrder,
+      message: isPaidOnlineOrder
+        ? 'Order cancelled and inventory restored. Your prepaid payment is flagged for refund review.'
+        : 'Order cancelled and inventory restored.',
+      order: respObj
+    });
   } catch (error) {
     next(error);
   }
@@ -870,11 +904,32 @@ exports.updateOrderStatus = async (req, res, next) => {
       return res.status(400).json({ message: 'Invalid order ID' });
     }
     const { status, paymentStatus, paymentNotes, notes, tracking, expectedDeliveryDate } = req.body;
+    const ALLOWED_ORDER_STATUSES = new Set(['pending', 'yet_to_move', 'order_received', 'confirmed', 'shipped', 'delivered', 'cancelled']);
+    const ALLOWED_PAYMENT_STATUSES = new Set(['pending', 'payment_pending', 'paid', 'failed', 'refund_processing', 'refunded']);
+
+    if (status !== undefined && !ALLOWED_ORDER_STATUSES.has(status)) {
+      return res.status(400).json({ message: `Invalid order status: ${status}` });
+    }
+    if (paymentStatus !== undefined && !ALLOWED_PAYMENT_STATUSES.has(paymentStatus)) {
+      return res.status(400).json({ message: `Invalid payment status: ${paymentStatus}` });
+    }
+
     const order = await Order.findById(req.params.id);
 
     if (!order) return res.status(404).json({ message: 'Order not found' });
 
     const prevStatus = order.status;
+    // Re-deduct inventory atomically if an admin reactivates a previously cancelled/restored order
+    if (prevStatus === 'cancelled' && status && status !== 'cancelled' && order.stockRestored) {
+      const rededuction = await deductOrderStockAtomically(order.items);
+      if (!rededuction.success) {
+        return res.status(409).json({
+          message: rededuction.error || 'Cannot reactivate order: insufficient current inventory.'
+        });
+      }
+      order.stockRestored = false;
+    }
+
     if (status) order.status = status;
     if (paymentStatus) {
       order.paymentStatus = paymentStatus;

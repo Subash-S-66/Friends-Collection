@@ -25,6 +25,7 @@ const {
   orderTrackLimiter,
   orderCancelLimiter,
   otpSendLimiter,
+  otpPhoneSendLimiter,
   otpSendIpHourlyLimiter,
   adminLimiter,
   pdfLimiter,
@@ -35,7 +36,7 @@ const {
 router.post('/reserve', checkoutLimiter, optionalAuth, reserveCheckoutStock);
 router.post('/release-hold', checkoutLimiter, optionalAuth, releaseCheckoutStock);
 router.get('/reservation/:sessionId', checkoutLimiter, optionalAuth, getReservationStatus);
-router.post('/cod-otp', otpSendIpHourlyLimiter, otpSendLimiter, optionalAuth, requestCodVerificationOtp);
+router.post('/cod-otp', otpSendIpHourlyLimiter, otpPhoneSendLimiter, optionalAuth, requestCodVerificationOtp);
 
 // Order creation (COD) with multi-layer abuse & concurrency limits
 router.post(
@@ -130,11 +131,14 @@ const canAccessOrderInvoice = (order, req) => {
   if (!order) return false;
   if (req.user && req.user.role === 'admin') return true;
   if (req.user && order.user && req.user._id.toString() === order.user.toString()) return true;
-  if (req.user?.email && order.customer?.email && req.user.email.toLowerCase() === order.customer.email.toLowerCase()) return true;
-  if (req.user?.phone && order.customer?.phone) {
-    const userPhone = req.user.phone.replace(/\D/g, '').slice(-10);
-    const orderPhone = order.customer.phone.replace(/\D/g, '').slice(-10);
-    if (userPhone && orderPhone && userPhone === orderPhone) return true;
+  if (
+    req.user &&
+    req.user.isVerified !== false &&
+    req.user.email &&
+    order.customer?.email &&
+    req.user.email.toLowerCase() === order.customer.email.toLowerCase()
+  ) {
+    return true;
   }
   const queryPhone = (req.query?.phone || '').replace(/\D/g, '').slice(-10);
   if (queryPhone && queryPhone.length === 10) {

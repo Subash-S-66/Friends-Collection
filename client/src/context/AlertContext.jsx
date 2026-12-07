@@ -51,7 +51,7 @@ export const AlertProvider = ({ children }) => {
         const text = encodeURIComponent(
           `Hello Friends Collections, I need help with email verification / account notification for ${email || 'my account'}.`
         );
-        window.open(`https://wa.me/919500757024?text=${text}`, '_blank');
+        window.open(`https://wa.me/919500757024?text=${text}`, '_blank', 'noopener,noreferrer');
       },
       secondaryText: 'Dismiss'
     });

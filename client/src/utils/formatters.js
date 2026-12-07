@@ -1,5 +1,79 @@
 export const formatPrice = (price) => {
-  return `₹${Number(price).toLocaleString('en-IN')}`;
+  const num = Number(price);
+  const safeNum = Number.isFinite(num) ? num : 0;
+  return `₹${safeNum.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+};
+
+export const sanitizeSafeUrl = (url, { allowRelative = true, allowDataImage = false } = {}) => {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (allowRelative && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  if (allowDataImage && /^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed, 'https://friends-collection.vercel.app');
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed.startsWith('http://') || trimmed.startsWith('https://') ? parsed.toString() : '';
+    }
+    return '';
+  } catch {
+    return '';
+  }
+};
+
+export const sanitizeRichHtml = (html) => {
+  if (!html || typeof html !== 'string') return '';
+  if (typeof DOMParser === 'undefined') {
+    return html.replace(/<[^>]*>/g, '');
+  }
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const ALLOWED_TAGS = new Set([
+    'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'SPAN', 'DIV', 'H1', 'H2', 'H3', 'H4',
+    'UL', 'OL', 'LI', 'A', 'BLOCKQUOTE', 'HR', 'CENTER', 'FONT'
+  ]);
+  const ALLOWED_ATTRS = new Set(['style', 'class', 'href', 'target', 'rel', 'color', 'align']);
+
+  const cleanNode = (node) => {
+    const children = Array.from(node.childNodes);
+    for (const child of children) {
+      if (child.nodeType === 1) {
+        if (!ALLOWED_TAGS.has(child.tagName)) {
+          child.remove();
+          continue;
+        }
+        for (const attr of Array.from(child.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith('on') || !ALLOWED_ATTRS.has(name)) {
+            child.removeAttribute(attr.name);
+            continue;
+          }
+          if (name === 'href') {
+            const safeHref = sanitizeSafeUrl(attr.value, { allowRelative: true });
+            if (!safeHref) {
+              child.setAttribute('href', '#');
+            } else {
+              child.setAttribute('href', safeHref);
+            }
+          }
+          if (name === 'style' && /expression\s*\(|javascript:|vbscript:|data:text\/html/i.test(attr.value)) {
+            child.removeAttribute('style');
+          }
+        }
+        if (child.tagName === 'A' && child.getAttribute('target') === '_blank') {
+          child.setAttribute('rel', 'noopener noreferrer');
+        }
+        cleanNode(child);
+      } else if (child.nodeType === 8) {
+        child.remove();
+      }
+    }
+  };
+  cleanNode(doc.body);
+  return doc.body.innerHTML;
 };
 
 export const getDiscount = (price, salePrice) => {
@@ -59,7 +133,10 @@ export const getImageUrl = (path, fallback = '/fallback-product-1.jpg', width = 
       return `${backendOrigin}${cleanBanner}`;
     }
 
-    return cleanBanner;
+    if (cleanBanner.startsWith('/') && !cleanBanner.startsWith('//')) {
+      return cleanBanner;
+    }
+    return BANNER_FALLBACK;
   }
 
   const effectiveFallback = fallback;
@@ -87,7 +164,10 @@ export const getImageUrl = (path, fallback = '/fallback-product-1.jpg', width = 
     return `${backendOrigin}${clean}`;
   }
 
-  return clean;
+  if (clean.startsWith('/') && !clean.startsWith('//')) {
+    return clean;
+  }
+  return effectiveFallback;
 };
 
 export const handleImageError = (e, fallback = '/fallback-product-1.jpg') => {

@@ -62,12 +62,14 @@ const Register = () => {
         } else {
           toast.success(res.message || 'Verification token dispatched to your email!', { icon: '📬' });
         }
-        const redirectParam = new URLSearchParams(window.location.search).get('redirect');
-        navigate(`/verify-email?email=${encodeURIComponent(formData.email.trim())}${redirectParam ? `&redirect=${encodeURIComponent(redirectParam)}` : ''}`);
+        const rawRedirect = new URLSearchParams(window.location.search).get('redirect');
+        const safeRedirect = rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
+        navigate(`/verify-email?email=${encodeURIComponent(formData.email.trim())}${safeRedirect ? `&redirect=${encodeURIComponent(safeRedirect)}` : ''}`);
       } else {
         toast.success('🎉 Account registered successfully!');
-        const redirectParam = new URLSearchParams(window.location.search).get('redirect') || '/';
-        navigate(redirectParam);
+        const rawRedirect = new URLSearchParams(window.location.search).get('redirect');
+        const safeRedirect = rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '/';
+        navigate(safeRedirect);
       }
     } catch (err) {
       console.error('Registration error:', err);

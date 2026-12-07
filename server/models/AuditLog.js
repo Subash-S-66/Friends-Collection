@@ -19,7 +19,8 @@ const auditLogSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-auditLogSchema.index({ createdAt: -1 });
+// Retain immutable audit logs for 90 days automatically without unbounded DB growth
+auditLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 });
 auditLogSchema.index({ action: 1, createdAt: -1 });
 auditLogSchema.index({ targetType: 1, targetId: 1 });
 

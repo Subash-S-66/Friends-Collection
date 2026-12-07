@@ -278,7 +278,9 @@ const Checkout = () => {
     }
   };
 
-  // Pre-fill form from user account or saved guest address
+  const hasPrefilledRef = useRef(false);
+
+  // Pre-fill form from user account or saved guest address (without clobbering active typing)
   useEffect(() => {
     // If order has already been placed or is currently being processed, NEVER redirect to /cart!
     if (isOrderPlacedRef.current || submitting) return;
@@ -287,6 +289,9 @@ const Checkout = () => {
       navigate('/cart');
       return;
     }
+
+    if (hasPrefilledRef.current) return;
+    hasPrefilledRef.current = true;
 
     const saved = getSavedAddress();
     if (user) {
@@ -321,7 +326,7 @@ const Checkout = () => {
         pincode: saved.pincode || '',
       }));
     }
-  }, [user, items.length, navigate]);
+  }, [user, availableItems.length, navigate, submitting]);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -589,10 +594,12 @@ const Checkout = () => {
                   state: { order: verifyRes.data.order }
                 });
               } else {
+                setIdempotencyKey(generateIdempotencyKey());
                 toast.error('Payment verification failed. Please contact support.', { id: 'rzp-verify' });
               }
             } catch (vErr) {
               console.error('Verification error:', vErr);
+              setIdempotencyKey(generateIdempotencyKey());
               const vMsg = vErr.response?.data?.message || 'Payment verification failed. Your items remain in your cart.';
               toast.error(vMsg, { id: 'rzp-verify' });
             } finally {
@@ -602,8 +609,10 @@ const Checkout = () => {
           modal: {
             ondismiss: function () {
               setSubmitting(false);
+              setIdempotencyKey(generateIdempotencyKey());
               API.post('/payment/failure', {
                 razorpayOrderId: rzpOrderData.razorpayOrderId,
+                sessionId: checkoutSessionId,
                 errorReason: 'Payment cancelled or dismissed by customer'
               }).catch(() => {});
               toast('Payment was not completed. No order was placed, and your items remain safely in your cart.', {
@@ -619,8 +628,10 @@ const Checkout = () => {
           const rzp = new window.Razorpay(rzpOptions);
           rzp.on('payment.failed', function (resp) {
             setSubmitting(false);
+            setIdempotencyKey(generateIdempotencyKey());
             API.post('/payment/failure', {
               razorpayOrderId: rzpOrderData.razorpayOrderId,
+              sessionId: checkoutSessionId,
               errorReason: resp.error?.description || 'Transaction failed'
             }).catch(() => {});
             toast.error(`Payment Failed: ${resp.error?.description || 'Payment was unsuccessful'}. No order was placed, and your cart items are saved.`, {
@@ -633,6 +644,7 @@ const Checkout = () => {
           return;
         } catch (rzpOpenErr) {
           setSubmitting(false);
+          setIdempotencyKey(generateIdempotencyKey());
           console.error('Failed to open Razorpay gateway:', rzpOpenErr);
           toast.error('Could not initialize payment gateway. Please choose Cash on Delivery or refresh.');
           return;

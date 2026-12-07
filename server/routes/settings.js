@@ -14,12 +14,16 @@ const { validateUploadedImages } = require('../middleware/upload');
 const { shippingLimiter, otpSendLimiter, otpVerifyLimiter, uploadLimiter, adminLimiter } = require('../middleware/rateLimiter');
 const { cacheMiddleware, invalidateCache } = require('../utils/cache');
 const { flushCategoryHelperCache } = require('../utils/settingsHelper');
+const { invalidateSearchIndex } = require('../utils/fuzzySearch');
+const { invalidateInvoiceSettingsCache } = require('../utils/invoiceGenerator');
 
 // Auto-invalidation middleware when admin updates settings
 const flushSettingsCache = (req, res, next) => {
   res.on('finish', () => {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       flushCategoryHelperCache();
+      invalidateSearchIndex();
+      invalidateInvoiceSettingsCache();
       invalidateCache('/api/settings');
       invalidateCache('/api/products/homepage-bundle');
       invalidateCache('/api/categories');

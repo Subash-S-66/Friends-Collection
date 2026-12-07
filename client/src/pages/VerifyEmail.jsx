@@ -1,9 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  HiOutlineCheck,
   HiOutlineMail,
-  HiOutlineKey,
   HiOutlineSparkles,
   HiArrowRight,
   HiOutlineShieldCheck
@@ -12,6 +10,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { useAlert } from '../context/AlertContext';
+
+const safeInternalRedirect = (rawUrl, fallback = '/') => {
+  if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+  const trimmed = rawUrl.trim();
+  return trimmed.startsWith('/') && !trimmed.startsWith('//') ? trimmed : fallback;
+};
 
 const VerifyEmail = () => {
   const [searchParams] = useSearchParams();
@@ -30,9 +34,18 @@ const VerifyEmail = () => {
   const [verifiedUser, setVerifiedUser] = useState(null);
 
   const { verifyEmailToken, resendVerification } = useAuth();
-  const { showMailErrorAlert, showOtpErrorAlert } = useAlert();
+  const { showOtpErrorAlert } = useAlert();
   const navigate = useNavigate();
   const autoVerifiedRef = useRef(false);
+  const countdownTimerRef = useRef(null);
+  const resendTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+      if (resendTimerRef.current) clearInterval(resendTimerRef.current);
+    };
+  }, []);
 
   // Auto-verify if URL contains both token and email
   useEffect(() => {
@@ -84,19 +97,21 @@ const VerifyEmail = () => {
 
   // 3, 2, 1 Countdown Animation before navigating into the requested page
   const startCountdown = (user) => {
+    if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
     setCountdown(3);
     let count = 3;
-    const redirectUrl =
+    const rawDest =
       searchParams.get('redirect') ||
       searchParams.get('redirectTo') ||
-      sessionStorage.getItem('post_auth_redirect') ||
-      (user?.role === 'admin' ? '/admin' : '/');
+      sessionStorage.getItem('post_auth_redirect');
+    const redirectUrl = safeInternalRedirect(rawDest, user?.role === 'admin' ? '/admin' : '/');
 
-    const timer = setInterval(() => {
+    countdownTimerRef.current = setInterval(() => {
       count -= 1;
       setCountdown(count);
       if (count <= 0) {
-        clearInterval(timer);
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
         sessionStorage.removeItem('post_auth_redirect');
         navigate(redirectUrl);
       }
@@ -128,11 +143,13 @@ const VerifyEmail = () => {
     try {
       const res = await resendVerification(email);
       toast.success(res.message || 'Verification code resent!', { icon: '📬' });
+      if (resendTimerRef.current) clearInterval(resendTimerRef.current);
       setResendCooldown(60);
-      const interval = setInterval(() => {
+      resendTimerRef.current = setInterval(() => {
         setResendCooldown((prev) => {
           if (prev <= 1) {
-            clearInterval(interval);
+            clearInterval(resendTimerRef.current);
+            resendTimerRef.current = null;
             return 0;
           }
           return prev - 1;
@@ -416,11 +433,15 @@ const VerifyEmail = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    const destination =
+                    if (countdownTimerRef.current) {
+                      clearInterval(countdownTimerRef.current);
+                      countdownTimerRef.current = null;
+                    }
+                    const rawDest =
                       searchParams.get('redirect') ||
                       searchParams.get('redirectTo') ||
-                      sessionStorage.getItem('post_auth_redirect') ||
-                      (verifiedUser?.role === 'admin' ? '/admin' : '/');
+                      sessionStorage.getItem('post_auth_redirect');
+                    const destination = safeInternalRedirect(rawDest, verifiedUser?.role === 'admin' ? '/admin' : '/');
                     sessionStorage.removeItem('post_auth_redirect');
                     navigate(destination);
                   }}

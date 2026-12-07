@@ -5,10 +5,9 @@ import {
   HiOutlineX,
   HiOutlinePhone
 } from 'react-icons/hi';
-import toast from 'react-hot-toast';
 import API from '../utils/api';
 import { useConfirm } from '../context/ConfirmContext';
-import { formatPrice } from '../utils/formatters';
+import { formatPrice, getImageUrl } from '../utils/formatters';
 
 export const DEFAULT_INVOICE_SETTINGS = {
   companyName: 'Friends Collections',
@@ -106,9 +105,11 @@ const InvoiceView = ({
   const primaryColor = inv.primaryColor || '#4A0E17';
   const accentColor = inv.accentColor || '#C88A65';
 
+  const rawGuestPhone = String(order.customer?.phone || '').replace(/\D/g, '').slice(-10);
+  const guestPhoneQuery = rawGuestPhone.length === 10 ? `?phone=${encodeURIComponent(rawGuestPhone)}` : '';
   const downloadPdfUrl = order.orderId === 'FC-SAMPLE-8899'
     ? '/api/orders/invoice/sample/pdf'
-    : `/api/orders/${order.orderId}/invoice.pdf`;
+    : `/api/orders/${order.orderId}/invoice.pdf${guestPhoneQuery}`;
 
   const { confirmDownload } = useConfirm();
 
@@ -660,7 +661,7 @@ const InvoiceView = ({
           {inv.signatureImage ? (
             <div className="h-14 flex items-end justify-center sm:justify-end mb-1">
               <img
-                src={inv.signatureImage}
+                src={getImageUrl(inv.signatureImage)}
                 alt="Authorized Signatory"
                 onError={(e) => { e.currentTarget.style.display = 'none'; }}
                 className="max-h-12 max-w-[170px] object-contain"

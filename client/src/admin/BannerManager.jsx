@@ -712,7 +712,7 @@ const BannerManager = () => {
 
   const handleDiscardChanges = () => {
     setDraftSettings({ ...liveSettings });
-    toast.info('Draft changes discarded. Reset to current live settings.');
+    toast('Draft changes discarded. Reset to current live settings.', { icon: 'ℹ️' });
   };
 
   const handleSaveAndGoLive = async () => {
@@ -1764,7 +1764,7 @@ const BannerManager = () => {
                   onPrevBanner={handlePrevPreviewSlide}
                   onNextBanner={handleNextPreviewSlide}
                   onBannerClick={(b) => {
-                    toast.info(`Redirect test: ${b?.ctaLink || '/shop'} (Simulated same-site navigation)`, { icon: '🔗' });
+                    toast(`Redirect test: ${b?.ctaLink || '/shop'} (Simulated same-site navigation)`, { icon: '🔗' });
                   }}
                 />
               </div>

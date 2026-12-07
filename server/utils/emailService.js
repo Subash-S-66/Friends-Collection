@@ -78,7 +78,7 @@ const sendViaMailRelay = async ({ from, to, replyTo, subject, html, text, attach
       'X-Mail-Signature': signature
     },
     body: bodyStr,
-    signal: AbortSignal.timeout(10000)
+    signal: AbortSignal.timeout(18000)
   });
 
   if (!response.ok) {
@@ -252,29 +252,44 @@ const emailQuotaState = {
   recipientWindow: new Map()
 };
 
-const enforceEmailQuotas = (recipientTo) => {
+const enforceEmailQuotas = (recipients) => {
   const today = new Date().toISOString().slice(0, 10);
   if (emailQuotaState.dayKey !== today) {
     emailQuotaState.dayKey = today;
     emailQuotaState.dailyCount = 0;
     emailQuotaState.recipientWindow.clear();
   }
-  if (emailQuotaState.dailyCount >= securityConfig.email.dailyGlobalQuota) {
+  const now = Date.now();
+  const hourAgo = now - 60 * 60 * 1000;
+  // Keep in-memory recipientWindow bounded
+  if (emailQuotaState.recipientWindow.size > 10000) {
+    for (const [k, hist] of emailQuotaState.recipientWindow.entries()) {
+      if (!Array.isArray(hist) || hist.every((ts) => ts <= hourAgo)) {
+        emailQuotaState.recipientWindow.delete(k);
+      }
+    }
+    if (emailQuotaState.recipientWindow.size > 10000) {
+      const oldestKey = emailQuotaState.recipientWindow.keys().next().value;
+      if (oldestKey) emailQuotaState.recipientWindow.delete(oldestKey);
+    }
+  }
+  const list = Array.isArray(recipients) ? recipients : [recipients];
+  if (emailQuotaState.dailyCount + list.length > securityConfig.email.dailyGlobalQuota) {
     throw new Error('Global daily email sending quota reached. Please try again later.');
   }
-  const cleanRecipient = sanitizeEmailHeader(recipientTo).toLowerCase();
-  const emailAddr = cleanRecipient.replace(/^.*<([^>]+)>$/, '$1').trim();
-  if (emailAddr) {
-    const now = Date.now();
-    const hourAgo = now - 60 * 60 * 1000;
-    const history = (emailQuotaState.recipientWindow.get(emailAddr) || []).filter((ts) => ts > hourAgo);
-    if (history.length >= securityConfig.email.perRecipientHourlyLimit) {
-      throw new Error('Hourly email limit reached for this recipient. Please wait before trying again.');
+  for (const r of list) {
+    const cleanRecipient = sanitizeEmailHeader(r).toLowerCase();
+    const emailAddr = cleanRecipient.replace(/^.*<([^>]+)>$/, '$1').trim();
+    if (emailAddr) {
+      const history = (emailQuotaState.recipientWindow.get(emailAddr) || []).filter((ts) => ts > hourAgo);
+      if (history.length >= securityConfig.email.perRecipientHourlyLimit) {
+        throw new Error('Hourly email limit reached for this recipient. Please wait before trying again.');
+      }
+      history.push(now);
+      emailQuotaState.recipientWindow.set(emailAddr, history);
     }
-    history.push(now);
-    emailQuotaState.recipientWindow.set(emailAddr, history);
   }
-  emailQuotaState.dailyCount += 1;
+  emailQuotaState.dailyCount += list.length;
 };
 
 // Initialize or get the transporter with automatic multi-provider failover
@@ -283,25 +298,34 @@ const getTransporter = async () => {
 
   transporter = {
     sendMail: async (rawOptions) => {
+      const rawRecipients = Array.isArray(rawOptions.to)
+        ? rawOptions.to
+        : String(rawOptions.to || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+      const cleanRecipients = rawRecipients.map((addr) => sanitizeEmailHeader(addr)).filter(Boolean);
+      const validatedRecipients = cleanRecipients.map((addr) => addr.replace(/^.*<([^>]+)>$/, '$1').trim());
+      if (
+        validatedRecipients.length === 0 ||
+        !validatedRecipients.every((e) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(e))
+      ) {
+        throw new Error('Invalid email recipient address.');
+      }
+
       const options = {
         ...rawOptions,
         from: rawOptions.from ? sanitizeEmailHeader(rawOptions.from) : rawOptions.from,
-        to: Array.isArray(rawOptions.to)
-          ? rawOptions.to.map((addr) => sanitizeEmailHeader(addr)).join(', ')
-          : sanitizeEmailHeader(rawOptions.to),
+        to: cleanRecipients.join(', '),
         replyTo: rawOptions.replyTo ? sanitizeEmailHeader(rawOptions.replyTo) : undefined,
         subject: sanitizeEmailHeader(rawOptions.subject)
       };
 
-      const extractedEmail = String(options.to || '').replace(/^.*<([^>]+)>$/, '$1').trim();
-      if (!extractedEmail || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(extractedEmail)) {
-        throw new Error('Invalid email recipient address.');
-      }
-
-      enforceEmailQuotas(extractedEmail);
+      enforceEmailQuotas(validatedRecipients);
 
       if (process.env.NODE_ENV === 'test' || process.env.DISABLE_OUTBOUND_EMAIL === 'true') {
-        return { messageId: `mock-${Date.now()}`, accepted: [extractedEmail] };
+        return { messageId: `mock-${Date.now()}`, accepted: validatedRecipients };
       }
 
       let lastError = null;
@@ -398,7 +422,7 @@ const wrapInFriendsTheme = ({ title, preheader, contentHtml }) => {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title}</title>
+  <title>${escapeHtml(title || 'Friends Collections')}</title>
   <style>
     body {
       margin: 0;
@@ -566,7 +590,7 @@ const wrapInFriendsTheme = ({ title, preheader, contentHtml }) => {
 </head>
 <body>
   <div style="display:none;font-size:1px;color:#333;line-height:1px;max-height:0px;max-width:0px;opacity:0;overflow:hidden;">
-    ${preheader || 'Friends Collections - Luxury Ethnic & Contemporary Wear'}
+    ${escapeHtml(preheader || 'Friends Collections - Luxury Ethnic & Contemporary Wear')}
   </div>
   <table class="wrapper" role="presentation" cellpadding="0" cellspacing="0">
     <tr>
@@ -639,7 +663,7 @@ exports.sendVerificationTokenEmail = async ({ to, token, name }) => {
       <div class="token-box">
         <div class="token-label">Verification Code</div>
         <div class="token-digits">${safeToken}</div>
-        <div class="token-expires">Valid for the next 10 minutes</div>
+        <div class="token-expires">Valid for the next ${securityConfig.otp.ttlMinutes} minutes</div>
       </div>
 
       <p class="content-text" style="font-size: 12px; color: #7A726E; text-align: center;">
@@ -650,7 +674,7 @@ exports.sendVerificationTokenEmail = async ({ to, token, name }) => {
 
     const html = wrapInFriendsTheme({
       title: `${safeToken} is your Friends Collections verification code`,
-      preheader: `Your 6-digit authentication token is ${safeToken}. Valid for 10 minutes.`,
+      preheader: `Your 6-digit authentication token is ${safeToken}. Valid for ${securityConfig.otp.ttlMinutes} minutes.`,
       contentHtml
     });
 
@@ -692,7 +716,7 @@ exports.sendForgotPasswordOtpEmail = async ({ to, token, name }) => {
       <div class="token-box">
         <div class="token-label">Password Reset OTP</div>
         <div class="token-digits">${safeToken}</div>
-        <div class="token-expires">Valid for the next 10 minutes</div>
+        <div class="token-expires">Valid for the next ${securityConfig.otp.ttlMinutes} minutes</div>
       </div>
 
       <p class="content-text" style="font-size: 13px; color: #7A726E; text-align: center;">
@@ -707,7 +731,7 @@ exports.sendForgotPasswordOtpEmail = async ({ to, token, name }) => {
 
     const html = wrapInFriendsTheme({
       title: `${safeToken} is your Friends Collections password reset code`,
-      preheader: `Your 6-digit password reset OTP is ${safeToken}. Valid for 10 minutes.`,
+      preheader: `Your 6-digit password reset OTP is ${safeToken}. Valid for ${securityConfig.otp.ttlMinutes} minutes.`,
       contentHtml
     });
 
@@ -750,7 +774,7 @@ exports.sendAccountVerificationEmail = async ({ to, token, verifyUrl, name }) =>
       <div class="token-box">
         <div class="token-label">Your 6-Digit Verification Code</div>
         <div class="token-digits">${safeToken}</div>
-        <div class="token-expires">Valid for the next 10 minutes</div>
+        <div class="token-expires">Valid for the next ${securityConfig.otp.ttlMinutes} minutes</div>
       </div>
 
       <div style="text-align: center; margin: 26px 0 16px;">
@@ -818,7 +842,7 @@ exports.sendOldEmailChangeOtp = async ({ to, token, newEmail, name }) => {
       <div class="token-box">
         <div class="token-label">Current Email Authorization OTP</div>
         <div class="token-digits">${safeToken}</div>
-        <div class="token-expires">Valid for the next 10 minutes</div>
+        <div class="token-expires">Valid for the next ${securityConfig.otp.ttlMinutes} minutes</div>
       </div>
 
       <p class="content-text" style="font-size: 12px; color: #7A726E; text-align: center; margin-top: 18px;">
@@ -879,7 +903,7 @@ exports.sendNewEmailChangeOtp = async ({ to, token, currentEmail, name }) => {
       <div class="token-box">
         <div class="token-label">New Email Confirmation OTP</div>
         <div class="token-digits">${safeToken}</div>
-        <div class="token-expires">Valid for the next 10 minutes</div>
+        <div class="token-expires">Valid for the next ${securityConfig.otp.ttlMinutes} minutes</div>
       </div>
 
       <p class="content-text" style="font-size: 12px; color: #7A726E; text-align: center; margin-top: 18px;">
@@ -931,7 +955,7 @@ exports.sendSignatureChangeOtpEmail = async ({ to, token, name }) => {
       <div class="token-box" style="border: 2px dashed #C88A65; background: #FFFDF9;">
         <div class="token-label" style="color: #4A0E17; font-weight: 700; letter-spacing: 1px;">SIGNATURE AUTHORIZATION CODE</div>
         <div class="token-digits" style="color: #4A0E17; font-size: 34px; letter-spacing: 8px;">${safeToken}</div>
-        <div class="token-expires" style="color: #8C827A;">Valid for the next 10 minutes</div>
+        <div class="token-expires" style="color: #8C827A;">Valid for the next ${securityConfig.otp.ttlMinutes} minutes</div>
       </div>
 
       <p class="content-text" style="font-size: 13px; color: #5C5552; text-align: center; margin-top: 16px;">
@@ -951,7 +975,7 @@ exports.sendSignatureChangeOtpEmail = async ({ to, token, name }) => {
 
     const html = wrapInFriendsTheme({
       title: `${token} is your Invoice Signature Authorization Code`,
-      preheader: `Your 6-digit signature authorization code is ${token}. Valid for 10 minutes.`,
+      preheader: `Your 6-digit signature authorization code is ${token}. Valid for ${securityConfig.otp.ttlMinutes} minutes.`,
       contentHtml
     });
 
@@ -1021,7 +1045,7 @@ exports.sendBackInStockSubscriptionEmail = async ({ to, name, phone, product, va
       <div style="background: #FAF7F2; border: 1px solid #EEDCD0; border-radius: 20px; padding: 20px; margin: 20px 0; box-shadow: 0 4px 16px rgba(74, 14, 23, 0.05); text-align: center;">
         <a href="${productUrl}" target="_blank" style="display: block; text-decoration: none;">
           <img
-            src="${productImageUrl}"
+            src="${escapeHtml(productImageUrl)}"
             alt="${safeProductTitle}"
             style="width: 200px; max-width: 100%; height: 250px; object-fit: cover; object-position: top; border-radius: 14px; border: 2px solid #D4AF37; box-shadow: 0 6px 18px rgba(74, 14, 23, 0.15); margin: 0 auto 14px; display: block;"
           />
@@ -1143,7 +1167,7 @@ exports.sendBackInStockAlertEmail = async ({ to, name, phone, product, variant }
       <div style="background: #FAF7F2; border: 1px solid #EEDCD0; border-radius: 20px; padding: 22px; margin: 20px 0; box-shadow: 0 4px 16px rgba(74, 14, 23, 0.05); text-align: center;">
         <a href="${productUrl}" target="_blank" style="display: block; text-decoration: none;">
           <img
-            src="${productImageUrl}"
+            src="${escapeHtml(productImageUrl)}"
             alt="${safeProductTitle}"
             style="width: 220px; max-width: 100%; height: 280px; object-fit: cover; object-position: top; border-radius: 16px; border: 2px solid #D4AF37; box-shadow: 0 8px 24px rgba(74, 14, 23, 0.16); margin: 0 auto 16px; display: block;"
           />
@@ -1639,17 +1663,17 @@ exports.sendContactInquiryToBusinessEmail = async ({ inquiry }) => {
       </p>
     `;
 
-    const subject = `📩 [New Request #${safeInquiryId}] ${safeSubject} from ${safeName}`;
+    const subject = sanitizeEmailHeader(`📩 [New Request #${rawInquiryId}] ${rawSubject} from ${rawName}`);
     const html = wrapInFriendsTheme({
-      title: `New Customer Inquiry #${safeInquiryId}`,
-      preheader: `Inquiry from ${safeName} (${safeEmail}): ${inquiry.message?.slice(0, 80) || ''}...`,
+      title: `New Customer Inquiry #${rawInquiryId}`,
+      preheader: `Inquiry from ${rawName} (${rawEmail}): ${String(inquiry.message || '').slice(0, 80)}...`,
       contentHtml
     });
 
     const info = await mailClient.sendMail({
       from: process.env.EMAIL_FROM || '"Friends Collections" <friends.collection06@gmail.com>',
       to: businessRecipients,
-      replyTo: safeEmail !== 'N/A' ? `${safeName} <${safeEmail}>` : undefined,
+      replyTo: rawEmail ? `${sanitizeEmailHeader(rawName)} <${sanitizeEmailHeader(rawEmail)}>` : undefined,
       subject,
       html,
       attachments: getLogoAttachment()

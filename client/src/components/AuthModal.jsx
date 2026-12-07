@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -42,6 +42,13 @@ const AuthModal = () => {
 
   const { showMailErrorAlert, showRateLimitAlert, showOtpErrorAlert } = useAlert();
   const navigate = useNavigate();
+  const authCountdownRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (authCountdownRef.current) clearInterval(authCountdownRef.current);
+    };
+  }, []);
 
   // Mode: 'login' | 'register' | 'forgot' | 'verify-email'
   const mode = authModalMode || 'login';
@@ -385,18 +392,19 @@ const AuthModal = () => {
 
   // 3, 2, 1 Countdown Animation before redirecting
   const startCountdown = (authenticatedUser) => {
+    if (authCountdownRef.current) clearInterval(authCountdownRef.current);
     setCountdown(3);
     let count = 3;
-    const destination =
-      authModalRedirect ||
-      sessionStorage.getItem('post_auth_redirect') ||
-      (authenticatedUser?.role === 'admin' ? '/admin' : '/');
+    const rawDest = authModalRedirect || sessionStorage.getItem('post_auth_redirect');
+    const fallbackDest = authenticatedUser?.role === 'admin' ? '/admin' : '/';
+    const destination = rawDest && rawDest.startsWith('/') && !rawDest.startsWith('//') ? rawDest : fallbackDest;
 
-    const timer = setInterval(() => {
+    authCountdownRef.current = setInterval(() => {
       count -= 1;
       setCountdown(count);
       if (count <= 0) {
-        clearInterval(timer);
+        clearInterval(authCountdownRef.current);
+        authCountdownRef.current = null;
         sessionStorage.removeItem('post_auth_redirect');
         closeAuthModal();
         navigate(destination);
@@ -1037,8 +1045,15 @@ const AuthModal = () => {
                   <button
                     type="button"
                     onClick={() => {
+                      if (authCountdownRef.current) {
+                        clearInterval(authCountdownRef.current);
+                        authCountdownRef.current = null;
+                      }
+                      const rawDest = authModalRedirect || sessionStorage.getItem('post_auth_redirect');
+                      const dest = rawDest && rawDest.startsWith('/') && !rawDest.startsWith('//') ? rawDest : '/';
+                      sessionStorage.removeItem('post_auth_redirect');
                       closeAuthModal();
-                      navigate(authModalRedirect || '/');
+                      navigate(dest);
                     }}
                     className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline"
                   >

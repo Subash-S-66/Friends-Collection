@@ -115,10 +115,15 @@ const enrichItemsWithLiveStock = async (items) => {
     const rawQty = Number.parseInt(item.quantity, 10);
     const clampedQty = Math.min(10, Math.max(1, Number.isFinite(rawQty) ? rawQty : 1));
 
+    const enrichedPrice =
+      prod.salePrice !== null && prod.salePrice !== undefined && Number(prod.salePrice) > 0
+        ? Number(prod.salePrice)
+        : (Number(prod.price) || item.price || 0);
+
     enriched.push({
       product: prod._id,
       title: prod.title || item.title || '',
-      price: prod.salePrice || prod.price || item.price || 0,
+      price: enrichedPrice,
       originalPrice: prod.price || item.originalPrice || 0,
       size: item.size || '',
       color: item.color || '',
@@ -129,6 +134,7 @@ const enrichItemsWithLiveStock = async (items) => {
       slug: prod.slug || item.slug || '',
       stock: currentStock,
       isOutOfStock,
+      gstRate: prod.gstRate !== undefined && prod.gstRate !== null ? Number(prod.gstRate) : null,
       acceptCashOnDelivery: prod.acceptCashOnDelivery !== false
     });
   }
@@ -191,7 +197,7 @@ exports.getCart = async (req, res, next) => {
 // @route   POST /api/cart/sync
 exports.syncCart = async (req, res, next) => {
   try {
-    const { items: incomingItems = [] } = req.body;
+    const incomingItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
     const user = await User.findById(req.user._id);
     if (!user) return res.status(404).json({ message: 'User not found' });
 
@@ -261,7 +267,7 @@ exports.syncCart = async (req, res, next) => {
 // @route   PUT /api/cart
 exports.updateCart = async (req, res, next) => {
   try {
-    const { items = [] } = req.body;
+    const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
     const user = await User.findById(req.user._id);
     if (!user) return res.status(404).json({ message: 'User not found' });
 
@@ -311,7 +317,7 @@ exports.clearCart = async (req, res, next) => {
 // @route   POST /api/cart/validate
 exports.validateCart = async (req, res, next) => {
   try {
-    const { items = [] } = req.body;
+    const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
     const enriched = await enrichItemsWithLiveStock(items);
 
     res.json({

@@ -334,9 +334,13 @@ const AdminLayout = () => {
             </button>
 
             <span className="font-serif text-base sm:text-lg font-bold text-neutral-900 truncate">
-              {allNavItems.find((n) =>
-                n.exact ? location.pathname === n.path : location.pathname.startsWith(n.path)
-              )?.name || 'Control Panel'}
+              {allNavItems.find((n) => {
+                const [itemPath, itemQuery] = n.path.split('?');
+                if (itemQuery) {
+                  return location.pathname === itemPath && location.search.includes(itemQuery);
+                }
+                return n.exact ? location.pathname === itemPath : location.pathname.startsWith(itemPath);
+              })?.name || 'Control Panel'}
             </span>
           </div>
 

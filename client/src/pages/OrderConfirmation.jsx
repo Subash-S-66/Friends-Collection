@@ -27,14 +27,18 @@ const OrderConfirmation = () => {
   const { confirmDownload } = useConfirm();
   const [order, setOrder] = useState(location.state?.order || null);
   const [loading, setLoading] = useState(!order);
+  const [fetchError, setFetchError] = useState('');
   const [showInvoice, setShowInvoice] = useState(false);
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   useEffect(() => {
     if (!order && orderId) {
+      setFetchError('');
       API.get(`/orders/track/${orderId}`)
         .then((res) => setOrder(res.data))
-        .catch((err) => console.error('Track order error:', err))
+        .catch((err) => {
+          console.error('Track order error:', err);
+          setFetchError(err.response?.data?.message || 'Unable to load order details. Please check your Order Reference.');
+        })
         .finally(() => setLoading(false));
     }
   }, [orderId, order]);
@@ -138,6 +142,25 @@ const OrderConfirmation = () => {
       done: isDelivered 
     }
   ];
+
+  if (fetchError && !order) {
+    return (
+      <div className="min-h-screen bg-cream py-16 flex items-center justify-center px-4">
+        <div className="max-w-md w-full bg-white rounded-3xl p-8 border border-red-200 shadow-card text-center space-y-4">
+          <h1 className="font-serif text-2xl font-bold text-neutral-900">Order Lookup Unavailable</h1>
+          <p className="text-xs sm:text-sm text-neutral-600">{fetchError}</p>
+          <div className="flex justify-center gap-3 pt-2">
+            <Link to="/account" className="px-5 py-2.5 rounded-xl bg-primary text-white text-xs font-bold">
+              Go to My Orders
+            </Link>
+            <Link to="/shop" className="px-5 py-2.5 rounded-xl border border-neutral-300 text-neutral-700 text-xs font-bold">
+              Continue Shopping
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-cream py-10 sm:py-16">

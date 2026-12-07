@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   HiOutlineLockClosed,
@@ -7,8 +7,7 @@ import {
   HiOutlineKey,
   HiOutlineCheck,
   HiOutlineEye,
-  HiOutlineEyeOff,
-  HiOutlineSparkles
+  HiOutlineEyeOff
 } from 'react-icons/hi';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
@@ -29,6 +28,15 @@ const ForgotPassword = () => {
   const { forgotPasswordRequest, forgotPasswordVerify } = useAuth();
   const { showOtpErrorAlert } = useAlert();
   const navigate = useNavigate();
+  const navTimeoutRef = useRef(null);
+  const resendIntervalRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (navTimeoutRef.current) clearTimeout(navTimeoutRef.current);
+      if (resendIntervalRef.current) clearInterval(resendIntervalRef.current);
+    };
+  }, []);
 
   // Step 1: Dispatch OTP to email
   const handleRequestOtp = async (e) => {
@@ -92,7 +100,8 @@ const ForgotPassword = () => {
       toast.success(res.message || 'Password reset successful! Logging you in...', { icon: '✨' });
 
       // Automatically navigate into the site after 2 seconds
-      setTimeout(() => {
+      if (navTimeoutRef.current) clearTimeout(navTimeoutRef.current);
+      navTimeoutRef.current = setTimeout(() => {
         if (res.user?.role === 'admin') {
           navigate('/admin');
         } else {
@@ -150,11 +159,13 @@ const ForgotPassword = () => {
   };
 
   const startResendTimer = () => {
+    if (resendIntervalRef.current) clearInterval(resendIntervalRef.current);
     setResendCooldown(60);
-    const interval = setInterval(() => {
+    resendIntervalRef.current = setInterval(() => {
       setResendCooldown((prev) => {
         if (prev <= 1) {
-          clearInterval(interval);
+          clearInterval(resendIntervalRef.current);
+          resendIntervalRef.current = null;
           return 0;
         }
         return prev - 1;
