@@ -601,7 +601,11 @@ const Checkout = () => {
               console.error('Verification error:', vErr);
               setIdempotencyKey(generateIdempotencyKey());
               const vMsg = vErr.response?.data?.message || 'Payment verification failed. Your items remain in your cart.';
-              toast.error(vMsg, { id: 'rzp-verify' });
+              if (vErr.response?.data?.isOutOfStock) {
+                setErrorMsg(vMsg);
+                refreshCartStock();
+              }
+              toast.error(vMsg, { id: 'rzp-verify', duration: 8000 });
             } finally {
               setSubmitting(false);
             }
@@ -612,7 +616,7 @@ const Checkout = () => {
               setIdempotencyKey(generateIdempotencyKey());
               API.post('/payment/failure', {
                 razorpayOrderId: rzpOrderData.razorpayOrderId,
-                sessionId: checkoutSessionId,
+                sessionId,
                 errorReason: 'Payment cancelled or dismissed by customer'
               }).catch(() => {});
               toast('Payment was not completed. No order was placed, and your items remain safely in your cart.', {
@@ -631,7 +635,7 @@ const Checkout = () => {
             setIdempotencyKey(generateIdempotencyKey());
             API.post('/payment/failure', {
               razorpayOrderId: rzpOrderData.razorpayOrderId,
-              sessionId: checkoutSessionId,
+              sessionId,
               errorReason: resp.error?.description || 'Transaction failed'
             }).catch(() => {});
             toast.error(`Payment Failed: ${resp.error?.description || 'Payment was unsuccessful'}. No order was placed, and your cart items are saved.`, {

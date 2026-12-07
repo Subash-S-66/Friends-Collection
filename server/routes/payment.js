@@ -42,6 +42,53 @@ function getRazorpayInstance(req) {
   return new Razorpay({ key_id, key_secret });
 }
 
+async function attemptOutOfStockAutoRefund({
+  req,
+  razorpay,
+  razorpayPaymentId,
+  razorpayOrderId,
+  amountPaise,
+  draft
+}) {
+  if (!razorpay || !razorpayPaymentId || !amountPaise) {
+    return { refunded: false, refundId: '' };
+  }
+  try {
+    const refund = await razorpay.payments.refund(razorpayPaymentId, {
+      amount: Number(amountPaise),
+      notes: {
+        razorpayOrderId,
+        reason: 'Automatic refund: item sold out during concurrent checkout'
+      }
+    });
+    if (draft) {
+      draft.razorpayPaymentId = razorpayPaymentId;
+      draft.failureReason = `${draft.failureReason || 'Out of stock'} | Auto-refund ${refund?.id || 'initiated'}`;
+      await draft.save().catch(() => {});
+    }
+    await logAudit({
+      req,
+      action: 'PAYMENT_OUT_OF_STOCK_AUTO_REFUND',
+      targetType: 'payment',
+      targetId: razorpayOrderId,
+      status: 'success',
+      details: { razorpayPaymentId, refundId: refund?.id || '', amountPaise: Number(amountPaise) }
+    }).catch(() => {});
+    return { refunded: true, refundId: refund?.id || '' };
+  } catch (err) {
+    console.error('[Auto-Refund Error] Concurrent stock-out refund failed:', err?.message || err);
+    await logAudit({
+      req,
+      action: 'PAYMENT_OUT_OF_STOCK_REFUND_FAILED',
+      targetType: 'payment',
+      targetId: razorpayOrderId,
+      status: 'failed',
+      details: { razorpayPaymentId, error: err?.message || 'Refund failed' }
+    }).catch(() => {});
+    return { refunded: false, refundId: '' };
+  }
+}
+
 /**
  * Shared atomic order finalization helper for both /verify and webhook (payment.captured/order.paid).
  * Caller must already hold the atomic PaymentDraft lock (status === 'processing').
@@ -554,11 +601,29 @@ router.post(
       });
 
       if (!finalized.ok) {
+        let refundResult = { refunded: false, refundId: '' };
+        if (finalized.isOutOfStock && payment.status === 'captured') {
+          refundResult = await attemptOutOfStockAutoRefund({
+            req,
+            razorpay,
+            razorpayPaymentId: razorpay_payment_id,
+            razorpayOrderId: razorpay_order_id,
+            amountPaise: Number(payment.amount || draft.grandTotalPaise),
+            draft
+          });
+        }
+        const message = finalized.isOutOfStock
+          ? refundResult.refunded
+            ? `Sorry, the last piece sold out moments ago before your order could be confirmed. An automatic full refund (${refundResult.refundId}) has been initiated to your original payment method (typically reflects in 5–7 business days).`
+            : `Sorry, the last piece sold out moments ago before your order could be confirmed. If money was debited, contact support with Payment ID ${razorpay_payment_id} for an immediate refund.`
+          : finalized.message;
         return res.status(finalized.status || 409).json({
           success: false,
           isOutOfStock: finalized.isOutOfStock,
           failedItem: finalized.failedItem,
-          message: finalized.message
+          autoRefunded: refundResult.refunded,
+          refundId: refundResult.refundId || undefined,
+          message
         });
       }
 
@@ -807,8 +872,20 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
               userAgent: 'Razorpay-Webhook'
             });
             if (!finalized.ok) {
+              let refundResult = { refunded: false, refundId: '' };
+              if (finalized.isOutOfStock && (paymentEntity?.status === 'captured' || event === 'order.paid')) {
+                const razorpay = getRazorpayInstance(req);
+                refundResult = await attemptOutOfStockAutoRefund({
+                  req,
+                  razorpay,
+                  razorpayPaymentId,
+                  razorpayOrderId,
+                  amountPaise: Number(paymentEntity?.amount || draft.grandTotalPaise),
+                  draft
+                });
+              }
               await WebhookEvent.updateOne({ provider: 'razorpay', eventId }, { status: 'failed' });
-              return res.json({ status: 'ok', warning: 'stock_exhausted' });
+              return res.json({ status: 'ok', warning: 'stock_exhausted', autoRefunded: refundResult.refunded, refundId: refundResult.refundId || undefined });
             }
           }
         }

@@ -29,6 +29,7 @@ const OrderConfirmation = () => {
   const [loading, setLoading] = useState(!order);
   const [fetchError, setFetchError] = useState('');
   const [showInvoice, setShowInvoice] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   useEffect(() => {
     if (!order && orderId) {
@@ -73,16 +74,21 @@ const OrderConfirmation = () => {
   };
 
   const handleDownloadPdf = async () => {
-    if (!order?.orderId) return;
+    if (!order?.orderId || downloadingPdf) return;
     const phoneParam = order.customer?.phone ? `?phone=${encodeURIComponent(order.customer.phone)}` : '';
-    await confirmDownload({
-      title: 'Download Tax Invoice',
-      message: `Would you like to generate and download the authentic Tax Invoice PDF for Order #${order.orderId}?`,
-      orderId: order.orderId,
-      downloadUrl: `/api/orders/${order.orderId}/invoice.pdf${phoneParam}`,
-      fileName: `Invoice-${order.orderId}.pdf`,
-      details: `Friends Collections • Order #${order.orderId}`
-    });
+    setDownloadingPdf(true);
+    try {
+      await confirmDownload({
+        title: 'Download Tax Invoice',
+        message: `Would you like to generate and download the authentic Tax Invoice PDF for Order #${order.orderId}?`,
+        orderId: order.orderId,
+        downloadUrl: `/api/orders/${order.orderId}/invoice.pdf${phoneParam}`,
+        fileName: `Invoice-${order.orderId}.pdf`,
+        details: `Friends Collections • Order #${order.orderId}`
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
   };
 
   if (loading) {

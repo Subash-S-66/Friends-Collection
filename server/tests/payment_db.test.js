@@ -447,4 +447,61 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   assert.notEqual(updatedPartialOrder.status, 'cancelled');
   const stockAfterPartial = (await Product.findById(testProduct._id)).stock;
   assert.equal(stockAfterPartial, stockAfterPurchase);
+
+  // 10. Concurrent 2-device Razorpay checkout on last 1 item -> strictly 1 succeeds, loser auto-refunded
+  const lastPiece = await Product.create({
+    title: 'Last Piece Kanjeevaram',
+    slug: 'last-piece-kanjeevaram',
+    description: 'Single piece silk saree',
+    price: 2500,
+    images: ['https://example.com/kanjeevaram.jpg'],
+    category: umbCat._id,
+    gender: 'women',
+    stock: 1,
+    isActive: true
+  });
+  const baseCustomer = {
+    name: 'Race Buyer',
+    phone: '9876501111',
+    email: 'race1@example.com',
+    address: { street: '11 Silk St', city: 'Chennai', state: 'Tamil Nadu', pincode: '600001' }
+  };
+  const [c1, c2] = await Promise.all([
+    ctx.request('/api/payment/create-order', {
+      method: 'POST',
+      body: { items: [{ product: lastPiece._id, quantity: 1 }], customer: { ...baseCustomer, phone: '9876501111', email: 'race1@example.com' } }
+    }),
+    ctx.request('/api/payment/create-order', {
+      method: 'POST',
+      body: { items: [{ product: lastPiece._id, quantity: 1 }], customer: { ...baseCustomer, phone: '9876502222', email: 'race2@example.com' } }
+    })
+  ]);
+  assert.equal(c1.status, 200);
+  assert.equal(c2.status, 200);
+
+  const pay1 = 'pay_last1_' + crypto.randomBytes(3).toString('hex');
+  const pay2 = 'pay_last2_' + crypto.randomBytes(3).toString('hex');
+  mockPayments.set(pay1, { id: pay1, order_id: c1.json.razorpayOrderId, status: 'captured', amount: c1.json.amount, currency: 'INR', method: 'upi' });
+  mockPayments.set(pay2, { id: pay2, order_id: c2.json.razorpayOrderId, status: 'captured', amount: c2.json.amount, currency: 'INR', method: 'upi' });
+
+  const [v1, v2] = await Promise.all([
+    ctx.request('/api/payment/verify', {
+      method: 'POST',
+      body: { razorpay_order_id: c1.json.razorpayOrderId, razorpay_payment_id: pay1, razorpay_signature: signRazorpayPayment(c1.json.razorpayOrderId, pay1) }
+    }),
+    ctx.request('/api/payment/verify', {
+      method: 'POST',
+      body: { razorpay_order_id: c2.json.razorpayOrderId, razorpay_payment_id: pay2, razorpay_signature: signRazorpayPayment(c2.json.razorpayOrderId, pay2) }
+    })
+  ]);
+
+  const winners = [v1, v2].filter((r) => r.status === 200);
+  const losers = [v1, v2].filter((r) => r.status === 409);
+  assert.equal(winners.length, 1);
+  assert.equal(losers.length, 1);
+  assert.equal(losers[0].json.isOutOfStock, true);
+  assert.equal(losers[0].json.autoRefunded, true);
+  assert.ok(losers[0].json.refundId);
+  const lastPieceAfter = await Product.findById(lastPiece._id);
+  assert.equal(lastPieceAfter.stock, 0);
 });
