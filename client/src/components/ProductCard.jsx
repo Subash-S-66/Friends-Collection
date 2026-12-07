@@ -205,11 +205,6 @@ const ProductCard = ({ product }) => {
                     Only <span className="font-numeric">{product.stock}</span> Left!
                   </span>
                 )}
-                {product.tags?.includes('new-arrival') && (
-                  <span className="px-1.5 sm:px-2 py-0.5 text-[9px] sm:text-[11px] font-semibold tracking-wider bg-accent text-white rounded shadow-xs">
-                    New
-                  </span>
-                )}
               </>
             )}
           </div>
