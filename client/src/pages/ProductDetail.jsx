@@ -1015,7 +1015,9 @@ const ProductDetail = () => {
           product={product}
           selectedColor={selectedColor}
           selectedSize={selectedSize}
+          isAlreadyWaitlisted={isWaitlisted}
           onSubscribed={() => setIsWaitlisted(true)}
+          onUnsubscribed={() => setIsWaitlisted(false)}
         />
       )}
     </motion.div>

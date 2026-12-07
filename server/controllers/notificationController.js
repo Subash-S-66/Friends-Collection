@@ -124,6 +124,44 @@ exports.checkSubscription = async (req, res, next) => {
   }
 };
 
+// @desc    Unsubscribe / remove variant from back in stock waitlist
+// @route   DELETE /api/notifications/unsubscribe
+exports.unsubscribeBackInStock = async (req, res, next) => {
+  try {
+    const src = req.body && Object.keys(req.body).length > 0 ? req.body : req.query;
+    const { productId, color, size, email: rawEmail } = src || {};
+
+    if (!productId || !mongoose.isValidObjectId(productId)) {
+      return res.status(400).json({ message: 'Valid Product ID is required' });
+    }
+
+    const emailNorm = normalizeEmail(req.user?.email || rawEmail);
+    if (!emailNorm.valid) {
+      return res.status(400).json({ message: 'A valid email address is required' });
+    }
+
+    const cleanColor = String(color || '').trim();
+    const cleanSize = String(size || '').trim();
+    const ciColor = cleanColor ? new RegExp(`^${escapeRegex(cleanColor)}$`, 'i') : '';
+    const ciSize = cleanSize ? new RegExp(`^${escapeRegex(cleanSize)}$`, 'i') : '';
+
+    const result = await NotificationSubscription.deleteMany({
+      email: emailNorm.email,
+      product: productId,
+      'variant.color': ciColor,
+      'variant.size': ciSize
+    });
+
+    res.json({
+      success: true,
+      removed: (result.deletedCount || 0) > 0,
+      message: 'Removed from your waitlist.'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // Active restock subscription IDs to prevent concurrent duplicate dispatch for the same waitlist entry
 const activeRestockSubIds = new Set();
 const normVariantStr = (val) => String(val || '').trim().toLowerCase();

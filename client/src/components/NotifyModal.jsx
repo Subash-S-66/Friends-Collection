@@ -13,23 +13,37 @@ import API from '../utils/api';
 import { formatPrice, getImageUrl, handleImageError } from '../utils/formatters';
 import GoogleAuthButton from './GoogleAuthButton';
 
-const NotifyModal = ({ isOpen, onClose, product, selectedColor, selectedSize, onSubscribed }) => {
+const NotifyModal = ({
+  isOpen,
+  onClose,
+  product,
+  selectedColor,
+  selectedSize,
+  onSubscribed,
+  isAlreadyWaitlisted = false,
+  onUnsubscribed
+}) => {
   const { user } = useAuth();
 
   // Form states
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
-  const [successDone, setSuccessDone] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [successDone, setSuccessDone] = useState(Boolean(isAlreadyWaitlisted));
   const [submittedEmail, setSubmittedEmail] = useState('');
 
-  // Sync initial values from logged-in user
+  // Sync initial values from logged-in user and existing waitlist status
   useEffect(() => {
+    if (isOpen) {
+      setSuccessDone(Boolean(isAlreadyWaitlisted));
+      if (user?.email) setSubmittedEmail(user.email);
+    }
     if (user) {
       if (user.email) setEmail(user.email);
       if (user.name) setName(user.name);
     }
-  }, [user, isOpen]);
+  }, [user, isOpen, isAlreadyWaitlisted]);
 
   // Handle escape key to close
   useEffect(() => {
@@ -79,6 +93,36 @@ const NotifyModal = ({ isOpen, onClose, product, selectedColor, selectedSize, on
       toast.error(err.response?.data?.message || 'Failed to subscribe to waitlist. Please try again.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRemoveWaitlist = async (e) => {
+    if (e) e.stopPropagation();
+    if (removing) return;
+    const targetEmail = (user?.email || submittedEmail || email || '').trim();
+    if (!targetEmail) {
+      toast.error('Unable to verify email for waitlist removal.');
+      return;
+    }
+    setRemoving(true);
+    try {
+      await API.delete('/notifications/unsubscribe', {
+        data: {
+          productId: product._id || product.product || product.id,
+          color: selectedColor || '',
+          size: selectedSize || '',
+          email: targetEmail
+        }
+      });
+      toast.success('Removed from your waitlist.');
+      setSuccessDone(false);
+      if (onUnsubscribed) onUnsubscribed();
+      onClose();
+    } catch (err) {
+      console.error('Unsubscribe error:', err);
+      toast.error(err.response?.data?.message || 'Failed to remove from waitlist. Please try again.');
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -219,16 +263,26 @@ const NotifyModal = ({ isOpen, onClose, product, selectedColor, selectedSize, on
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose();
-              }}
-              className="w-full py-3.5 px-4 rounded-xl bg-primary hover:bg-primary-light text-white font-bold text-xs uppercase tracking-wider shadow-md transition-all cursor-pointer"
-            >
-              Done & Return to Boutique
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="w-full py-3.5 px-4 rounded-xl bg-primary hover:bg-primary-light text-white font-bold text-xs uppercase tracking-wider shadow-md transition-all cursor-pointer"
+              >
+                Done & Return to Boutique
+              </button>
+              <button
+                type="button"
+                onClick={handleRemoveWaitlist}
+                disabled={removing}
+                className="w-full py-3 px-4 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-xs uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
+              >
+                {removing ? 'Removing...' : 'Remove from Waitlist'}
+              </button>
+            </div>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4 pt-1">

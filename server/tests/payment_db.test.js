@@ -736,6 +736,21 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   assert.ok(sSubStillPending);
   assert.equal(sSubStillPending.notified, false);
 
+  // User removes L waitlist item via DELETE /api/notifications/unsubscribe
+  await ctx.request('/api/notifications/subscribe', {
+    method: 'POST',
+    body: { productId: zeroAllDress._id, color: 'Maroon', size: 'L', email: 'remove.me@example.com', name: 'Remove Me' }
+  });
+  const unsubRes = await ctx.request('/api/notifications/unsubscribe', {
+    method: 'DELETE',
+    body: { productId: zeroAllDress._id, color: 'Maroon', size: 'L', email: 'remove.me@example.com' }
+  });
+  assert.equal(unsubRes.status, 200);
+  assert.equal(unsubRes.json.removed, true);
+  assert.equal(await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'L', email: 'remove.me@example.com' }), null);
+  // Size S waiter for another user remains untouched
+  assert.ok(await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'S', email: 'only.s@example.com' }));
+
   // Step B: Admin later restocks S (0 -> 2) -> now S gets notified cleanly
   const restockSThen = await ctx.request(`/api/products/admin/${zeroAllDress._id}`, {
     method: 'PUT',
