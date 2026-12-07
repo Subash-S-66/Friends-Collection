@@ -803,16 +803,24 @@ const Checkout = () => {
             </p>
           )}
 
-          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+          <div className="flex flex-col sm:flex-row flex-wrap gap-3 pt-2">
+            {user && (
+              <Link
+                to="/account"
+                className="flex-1 min-w-[140px] py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs sm:text-sm text-center transition-colors"
+              >
+                View Refund in My Orders
+              </Link>
+            )}
             <Link
               to="/shop"
-              className="flex-1 py-3 px-4 rounded-xl bg-primary hover:bg-primary-light text-white font-bold text-xs sm:text-sm text-center transition-colors"
+              className="flex-1 min-w-[140px] py-3 px-4 rounded-xl bg-primary hover:bg-primary-light text-white font-bold text-xs sm:text-sm text-center transition-colors"
             >
               Browse Similar Dresses
             </Link>
             <Link
               to="/cart"
-              className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 font-semibold text-xs sm:text-sm text-center transition-colors"
+              className="flex-1 min-w-[120px] py-3 px-4 rounded-xl bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 font-semibold text-xs sm:text-sm text-center transition-colors"
             >
               Back to Bag
             </Link>
@@ -820,7 +828,7 @@ const Checkout = () => {
               href={`https://wa.me/919500757024?text=${waSupportText}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm text-center transition-colors"
+              className="flex-1 min-w-[140px] py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm text-center transition-colors"
             >
               WhatsApp Support
             </a>

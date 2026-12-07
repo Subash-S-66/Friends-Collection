@@ -566,6 +566,27 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   assert.ok(varLosers[0].json.razorpayOrderId);
   assert.equal(varLosers[0].json.refundDays, '5–7 business days');
 
+  // Verify losing concurrent checkout also persisted an Amazon-style soldOutAutoRefund Order record for User & Admin visibility
+  const loserOrderRecord = await Order.findOne({ orderId: varLosers[0].json.razorpayOrderId }).lean();
+  assert.ok(loserOrderRecord);
+  assert.equal(loserOrderRecord.status, 'cancelled');
+  assert.equal(loserOrderRecord.soldOutAutoRefund, true);
+  assert.equal(loserOrderRecord.stockRestored, true);
+  assert.equal(loserOrderRecord.paymentStatus, 'refund_processing');
+  assert.equal(loserOrderRecord.paymentDetails?.refundId, varLosers[0].json.refundId);
+
+  // Replaying verify on soldOutAutoRefund order still returns 409 (never 200!)
+  const replayLoser = await ctx.request('/api/payment/verify', {
+    method: 'POST',
+    body: {
+      razorpay_order_id: varLosers[0].json.razorpayOrderId,
+      razorpay_payment_id: varLosers[0].json.paymentId,
+      razorpay_signature: signRazorpayPayment(varLosers[0].json.razorpayOrderId, varLosers[0].json.paymentId)
+    }
+  });
+  assert.equal(replayLoser.status, 409);
+  assert.equal(replayLoser.json.isOutOfStock, true);
+
   const { sendAutoRefundOutOfStockEmail } = require('../utils/emailService');
   const refundMailRes = await sendAutoRefundOutOfStockEmail({
     to: 'race.loser@example.com',

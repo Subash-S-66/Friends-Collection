@@ -42,6 +42,96 @@ function getRazorpayInstance(req) {
   return new Razorpay({ key_id, key_secret });
 }
 
+function buildSoldOutOrderResponse(existingOrder, paymentIdFallback = '') {
+  const amt = Math.round(((Number(existingOrder.totalAmount) || 0) + (Number(existingOrder.shippingCharge) || 0)) * 100) / 100;
+  return {
+    success: false,
+    isOutOfStock: true,
+    autoRefunded: ['refund_processing', 'refunded'].includes(existingOrder.paymentStatus),
+    refundId: existingOrder.paymentDetails?.refundId || undefined,
+    paymentId: existingOrder.paymentDetails?.razorpayPaymentId || paymentIdFallback,
+    razorpayOrderId: existingOrder.orderId,
+    amountInr: amt,
+    refundDays: '5–7 business days',
+    order: existingOrder,
+    message: existingOrder.cancellationReason || 'This item sold out during concurrent checkout and has been auto-refunded.'
+  };
+}
+
+async function recordSoldOutAutoRefundOrder({
+  draft,
+  razorpayOrderId,
+  razorpayPaymentId,
+  refundId = '',
+  refundStatus = 'pending',
+  amountInr = 0,
+  autoRefunded = false,
+  ip = '',
+  userAgent = ''
+}) {
+  if (!draft) return null;
+  try {
+    const existing = await Order.findOne({
+      $or: [
+        { orderId: razorpayOrderId },
+        ...(razorpayPaymentId ? [{ 'paymentDetails.razorpayPaymentId': razorpayPaymentId }] : [])
+      ]
+    });
+    if (existing) return existing;
+
+    const noteText = autoRefunded
+      ? `[Sold Out • Auto-Refund] Last piece sold out during concurrent checkout. Refund ${refundId || 'initiated'} for INR ${amountInr} (5–7 business days).`
+      : `[Sold Out • Refund Pending] Last piece sold out during concurrent checkout. Payment ${razorpayPaymentId} requires manual refund check.`;
+
+    return await Order.create({
+      orderId: razorpayOrderId,
+      items: draft.items,
+      customer: draft.customer,
+      user: draft.user,
+      totalAmount: draft.totalAmount,
+      shippingCharge: draft.shippingCharge,
+      gstRate: draft.gstRate || 0,
+      gstAmount: draft.gstAmount || 0,
+      status: 'cancelled',
+      soldOutAutoRefund: true,
+      stockRestored: true, // Stock was never deducted for this losing concurrent attempt
+      cancellationReason: 'Item sold out during concurrent checkout before order confirmation.',
+      paymentStatus: autoRefunded ? 'refund_processing' : 'paid',
+      paidAt: new Date(),
+      paymentNotes: noteText,
+      paymentMethod: 'razorpay',
+      paymentDetails: {
+        razorpayOrderId,
+        razorpayPaymentId,
+        refundId: refundId || '',
+        refundAmount: autoRefunded ? amountInr : 0,
+        refundStatus: autoRefunded ? refundStatus || 'processed' : 'pending',
+        refundedAt: autoRefunded ? new Date() : undefined
+      },
+      tracking: {
+        statusHistory: [
+          {
+            status: 'cancelled',
+            message: autoRefunded
+              ? `Item sold out moments before confirmation. Automatic full refund (${refundId || 'initiated'}) started — expected in 5–7 business days.`
+              : 'Item sold out moments before confirmation. Refund pending support verification.',
+            location: 'System Auto-Refund',
+            timestamp: new Date()
+          }
+        ]
+      },
+      securityAudit: {
+        ipAddress: String(ip || '').slice(0, 64),
+        userAgent: String(userAgent || '').slice(0, 250),
+        addressFingerprint: draft.addressFingerprint || ''
+      }
+    });
+  } catch (err) {
+    console.warn('[Auto-Refund Order Record Warning]:', err?.message || err);
+    return null;
+  }
+}
+
 async function attemptOutOfStockAutoRefund({
   req,
   razorpay,
@@ -51,7 +141,7 @@ async function attemptOutOfStockAutoRefund({
   draft
 }) {
   if (!razorpay || !razorpayPaymentId || !amountPaise) {
-    return { refunded: false, refundId: '' };
+    return { refunded: false, refundId: '', order: null };
   }
   const amountInr = Math.round(Number(amountPaise)) / 100;
   try {
@@ -68,6 +158,18 @@ async function attemptOutOfStockAutoRefund({
       draft.failureReason = `${draft.failureReason || 'Out of stock'} | Auto-refund ${refundId || 'initiated'}`;
       await draft.save().catch(() => {});
     }
+    const orderRecord = await recordSoldOutAutoRefundOrder({
+      draft,
+      razorpayOrderId,
+      razorpayPaymentId,
+      refundId,
+      refundStatus: refund?.status || 'processed',
+      amountInr,
+      autoRefunded: true,
+      ip: req?.ip || req?.socket?.remoteAddress || '',
+      userAgent: req?.headers?.['user-agent'] || ''
+    });
+
     await logAudit({
       req,
       action: 'PAYMENT_OUT_OF_STOCK_AUTO_REFUND',
@@ -94,9 +196,21 @@ async function attemptOutOfStockAutoRefund({
       });
     }
 
-    return { refunded: true, refundId };
+    return { refunded: true, refundId, order: orderRecord };
   } catch (err) {
     console.error('[Auto-Refund Error] Concurrent stock-out refund failed:', err?.message || err);
+    const orderRecord = await recordSoldOutAutoRefundOrder({
+      draft,
+      razorpayOrderId,
+      razorpayPaymentId,
+      refundId: '',
+      refundStatus: 'failed',
+      amountInr,
+      autoRefunded: false,
+      ip: req?.ip || req?.socket?.remoteAddress || '',
+      userAgent: req?.headers?.['user-agent'] || ''
+    });
+
     await logAudit({
       req,
       action: 'PAYMENT_OUT_OF_STOCK_REFUND_FAILED',
@@ -123,7 +237,7 @@ async function attemptOutOfStockAutoRefund({
       });
     }
 
-    return { refunded: false, refundId: '' };
+    return { refunded: false, refundId: '', order: orderRecord };
   }
 }
 
@@ -537,6 +651,9 @@ router.post(
             message: 'This payment transaction is already bound to another order.'
           });
         }
+        if (existingByPayment.soldOutAutoRefund) {
+          return res.status(409).json(buildSoldOutOrderResponse(existingByPayment, razorpay_payment_id));
+        }
         return res.json({
           success: true,
           message: 'Order already confirmed for this payment.',
@@ -551,6 +668,9 @@ router.post(
         ]
       }).lean();
       if (existingByOrder) {
+        if (existingByOrder.soldOutAutoRefund) {
+          return res.status(409).json(buildSoldOutOrderResponse(existingByOrder, razorpay_payment_id));
+        }
         return res.json({
           success: true,
           message: 'Order already confirmed for this payment.',
@@ -599,6 +719,9 @@ router.post(
         // Check if another concurrent handler already completed it
         const settled = await Order.findOne({ orderId: razorpay_order_id }).lean();
         if (settled) {
+          if (settled.soldOutAutoRefund) {
+            return res.status(409).json(buildSoldOutOrderResponse(settled, razorpay_payment_id));
+          }
           return res.json({
             success: true,
             message: 'Order already confirmed for this payment.',

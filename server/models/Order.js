@@ -55,6 +55,8 @@ const orderSchema = new mongoose.Schema({
     enum: ['pending', 'yet_to_move', 'order_received', 'confirmed', 'shipped', 'delivered', 'cancelled'],
     default: 'order_received'
   },
+  soldOutAutoRefund: { type: Boolean, default: false },
+  cancellationReason: { type: String, default: '' },
   expectedDeliveryDate: { type: String, default: '' },
   paymentStatus: {
     type: String,

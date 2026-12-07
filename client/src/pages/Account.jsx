@@ -461,7 +461,11 @@ const Account = () => {
           <div className="space-y-3">
             <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-red-600 shrink-0" />
-              <span className="font-bold">This order was cancelled. Restocked back into our collection.</span>
+              <span className="font-bold">
+                {order.soldOutAutoRefund
+                  ? 'Sold Out During Checkout — This item was purchased by another shopper simultaneously. An automatic refund was started.'
+                  : 'This order was cancelled. Restocked back into our collection.'}
+              </span>
             </div>
             {order.paymentStatus === 'refund_processing' && (
               <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1.5 shadow-2xs">
@@ -654,6 +658,11 @@ const Account = () => {
               })}
             </span>
             {getFulfillmentBadge(order.status)}
+            {order.soldOutAutoRefund && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                Sold Out • Auto-Refunded
+              </span>
+            )}
             {getPaymentBadge(order.paymentStatus, order.paymentMethod)}
           </div>
 
@@ -673,6 +682,40 @@ const Account = () => {
             </span>
           </div>
         </div>
+
+        {/* 1B. Amazon-Style Sold-Out & Auto-Refund Highlight Banner */}
+        {order.soldOutAutoRefund && (
+          <div className={`p-3.5 sm:p-4 rounded-2xl border text-xs space-y-1.5 ${
+            order.paymentStatus === 'refunded'
+              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+              : 'bg-amber-50/90 border-amber-300 text-amber-950'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold">
+                {order.paymentStatus === 'refunded'
+                  ? '✓ Item Sold Out • Refund Completed'
+                  : '💸 Item Sold Out • Automatic Refund Initiated (5–7 Business Days)'}
+              </span>
+              <span className="font-numeric font-extrabold text-primary">
+                {formatPrice(totalWithShipping)}
+              </span>
+            </div>
+            <p className="text-[11px] opacity-90 leading-relaxed">
+              The last piece sold out moments before confirmation, so no order was placed. Your full payment is refunded to your original payment method (5–7 working days).
+            </p>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 pt-0.5 font-mono text-[11px]">
+              {order.paymentDetails?.refundId && (
+                <span>Refund ID: <strong>{order.paymentDetails.refundId}</strong></span>
+              )}
+              {order.paymentDetails?.razorpayPaymentId && (
+                <span>Txn ID: <strong>{order.paymentDetails.razorpayPaymentId}</strong></span>
+              )}
+              {order.paymentDetails?.refundArn && (
+                <span>Bank ARN: <strong>{order.paymentDetails.refundArn}</strong></span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* 2. Middle Section: Items list & Logistics summary */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -750,7 +793,13 @@ const Account = () => {
               </div>
             ) : (
               <p className="text-[11px] text-neutral-500 pl-6 italic">
-                {order.status === 'delivered'
+                {order.soldOutAutoRefund
+                  ? (order.paymentStatus === 'refunded'
+                      ? 'Sold out before confirmation • Full refund completed'
+                      : 'Sold out before confirmation • Auto-refund initiated (5–7 days)')
+                  : order.status === 'cancelled'
+                  ? 'Order cancelled'
+                  : order.status === 'delivered'
                   ? 'Successfully delivered to customer'
                   : 'Preparing & packing at boutique showroom'}
               </p>

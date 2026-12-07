@@ -559,6 +559,11 @@ const OrderManager = () => {
                         }`}>
                           {order.paymentMethod === 'razorpay' ? 'Razorpay' : 'COD'}
                         </span>
+                        {order.soldOutAutoRefund && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                            Sold Out • Auto-Refunded
+                          </span>
+                        )}
                         {order.codVerification?.manualReviewRequired && !order.codVerification?.codConfirmed && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">
                             Review COD
@@ -678,6 +683,11 @@ const OrderManager = () => {
                           }`}>
                             {order.paymentMethod === 'razorpay' ? '⚡ Razorpay' : '💵 COD'}
                           </span>
+                          {order.soldOutAutoRefund && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                              Sold Out • Auto-Refunded
+                            </span>
+                          )}
                           {order.paymentDetails?.razorpayPaymentId && (
                             <span className="font-mono text-[9px] text-neutral-500 truncate max-w-[85px]" title={`Razorpay Payment ID: ${order.paymentDetails.razorpayPaymentId}`}>
                               {order.paymentDetails.razorpayPaymentId.slice(-8)}
@@ -715,7 +725,18 @@ const OrderManager = () => {
 
                       {/* Courier & Expected Delivery */}
                       <td className="py-4 px-6">
-                        {hasTracking ? (
+                        {order.soldOutAutoRefund ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                              Sold Out Auto-Refund
+                            </span>
+                            {order.paymentDetails?.refundId && (
+                              <span className="block font-mono text-[10px] text-neutral-600">
+                                {order.paymentDetails.refundId}
+                              </span>
+                            )}
+                          </div>
+                        ) : hasTracking ? (
                           <div className="space-y-0.5">
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
                               <HiOutlineTruck className="w-3 h-3 text-emerald-600" />
@@ -933,6 +954,33 @@ const OrderManager = () => {
 
             {/* Scrollable Modal Body */}
             <div className="overflow-y-auto p-6 sm:p-8 space-y-6 flex-1">
+              {selectedOrder.soldOutAutoRefund && (
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 text-xs space-y-1.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-rose-900">
+                      ⚠️ Concurrent Sell-Out • Automatic Full Refund Recorded
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold uppercase">
+                      {selectedOrder.paymentStatus === 'refunded' ? 'Refund Completed' : 'Refund in Progress (5–7 Days)'}
+                    </span>
+                  </div>
+                  <p className="text-rose-800 leading-relaxed">
+                    {selectedOrder.cancellationReason || 'The last available piece sold out moments before this payment could be finalized. Inventory was NOT deducted or re-added for this entry.'}
+                  </p>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] pt-1">
+                    {selectedOrder.paymentDetails?.refundId && (
+                      <span>Refund ID: <strong>{selectedOrder.paymentDetails.refundId}</strong></span>
+                    )}
+                    {selectedOrder.paymentDetails?.razorpayPaymentId && (
+                      <span>Payment ID: <strong>{selectedOrder.paymentDetails.razorpayPaymentId}</strong></span>
+                    )}
+                    {selectedOrder.paymentDetails?.refundArn && (
+                      <span>Bank ARN: <strong>{selectedOrder.paymentDetails.refundArn}</strong></span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Customer & Address */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-cream-light border border-accent-100 text-xs">
               <div>

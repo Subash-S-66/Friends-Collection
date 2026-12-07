@@ -1060,6 +1060,12 @@ exports.adminReviewCodOrder = async (req, res, next) => {
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ message: 'Order not found' });
 
+    if (order.soldOutAutoRefund && status && status !== 'cancelled') {
+      return res.status(400).json({
+        message: 'Cannot reactivate an order that failed due to concurrent sell-out and was auto-refunded.'
+      });
+    }
+
     if (!order.codVerification) order.codVerification = {};
     if (typeof codConfirmed === 'boolean') {
       order.codVerification.codConfirmed = codConfirmed;
