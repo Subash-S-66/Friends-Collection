@@ -85,6 +85,17 @@ const enrichItemsWithLiveStock = async (items) => {
       }
     }
 
+    if (prod.isActive === false) {
+      enriched.push({
+        ...item,
+        product: prodId,
+        stock: 0,
+        isOutOfStock: true,
+        productUnavailable: true
+      });
+      continue;
+    }
+
     const isOutOfStock = currentStock <= 0;
 
     // Resolve variant or color specific image
@@ -101,6 +112,9 @@ const enrichItemsWithLiveStock = async (items) => {
       resolvedImage = item.image || prod.images?.[0] || '';
     }
 
+    const rawQty = Number.parseInt(item.quantity, 10);
+    const clampedQty = Math.min(10, Math.max(1, Number.isFinite(rawQty) ? rawQty : 1));
+
     enriched.push({
       product: prod._id,
       title: prod.title || item.title || '',
@@ -110,7 +124,7 @@ const enrichItemsWithLiveStock = async (items) => {
       color: item.color || '',
       quantity: isOutOfStock
         ? 1
-        : Math.min(item.quantity || 1, Math.max(1, currentStock)),
+        : Math.min(clampedQty, Math.max(1, currentStock)),
       image: resolvedImage,
       slug: prod.slug || item.slug || '',
       stock: currentStock,

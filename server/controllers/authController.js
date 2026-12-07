@@ -3,6 +3,16 @@ const jwt = require('jsonwebtoken');
 const { validationResult } = require('express-validator');
 const User = require('../models/User');
 const VerificationToken = require('../models/VerificationToken');
+const securityConfig = require('../config/securityConfig');
+const {
+  normalizeEmail,
+  normalizePhone,
+  normalizePincode,
+  hashOtp,
+  verifyOtpHash,
+  maskEmail
+} = require('../utils/securityHelpers');
+const { logAudit } = require('../utils/auditLogger');
 const {
   sendVerificationTokenEmail,
   sendForgotPasswordOtpEmail,
@@ -24,10 +34,9 @@ const generateToken = (userOrId) => {
   const id = userOrId && userOrId._id ? userOrId._id : userOrId;
   const tokenVersion = typeof userOrId?.tokenVersion === 'number' ? userOrId.tokenVersion : 0;
   const isAdmin = userOrId?.role === 'admin';
-  // Admin tokens expire in 1 day by default (configurable), user tokens expire in 7 days
   const expiresIn = isAdmin
     ? (process.env.ADMIN_JWT_EXPIRE || '1d')
-    : (process.env.JWT_EXPIRE || '7d');
+    : (process.env.JWT_EXPIRE || securityConfig.auth.jwtExpiry || '7d');
 
   return jwt.sign(
     { id, tokenVersion, role: userOrId?.role || 'user' },
@@ -46,6 +55,119 @@ const sendAuthResponse = (user, statusCode, res, extraFields = {}) => {
   });
 };
 
+/**
+ * Shared helper to issue an HMAC-hashed OTP challenge with resend cooldown enforcement.
+ */
+const issueOtpChallenge = async ({
+  email,
+  typesToClear,
+  type,
+  scope = type,
+  metadata = {},
+  bypassCooldown = false
+}) => {
+  const cleanEmail = email.trim().toLowerCase();
+  const cooldownMs = securityConfig.otp.resendCooldownSeconds * 1000;
+
+  if (!bypassCooldown && cooldownMs > 0) {
+    const recent = await VerificationToken.findOne({
+      email: cleanEmail,
+      type: { $in: Array.isArray(typesToClear) ? typesToClear : [type] },
+      used: false,
+      expiresAt: { $gt: new Date() }
+    }).sort({ createdAt: -1 });
+
+    if (recent && recent.lastSentAt) {
+      const elapsed = Date.now() - new Date(recent.lastSentAt).getTime();
+      if (elapsed < cooldownMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+        return { cooldownBlocked: true, retryAfterSeconds };
+      }
+    }
+  }
+
+  const rawOtp = generateSecureOtp();
+  const expiresAt = new Date(Date.now() + securityConfig.otp.ttlMinutes * 60 * 1000);
+
+  await VerificationToken.deleteMany({
+    email: cleanEmail,
+    type: { $in: Array.isArray(typesToClear) ? typesToClear : [type] }
+  });
+
+  await VerificationToken.create({
+    email: cleanEmail,
+    token: hashOtp(rawOtp, scope),
+    type,
+    maxAttempts: securityConfig.otp.maxVerifyAttempts,
+    lastSentAt: new Date(),
+    metadata,
+    expiresAt
+  });
+
+  return { cooldownBlocked: false, rawOtp, expiresAt };
+};
+
+/**
+ * Shared helper for timing-safe verification of HMAC-hashed OTP challenges with brute-force lock.
+ */
+const verifyOtpChallenge = async ({ email, types, submittedOtp, scope }) => {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanOtp = String(submittedOtp || '').trim();
+  const maxAttempts = securityConfig.otp.maxVerifyAttempts;
+
+  const record = await VerificationToken.findOne({
+    email: cleanEmail,
+    type: { $in: Array.isArray(types) ? types : [types] },
+    used: false,
+    expiresAt: { $gt: new Date() }
+  }).sort({ createdAt: -1 });
+
+  if (!record) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Invalid or expired verification code. Please request a new code.'
+    };
+  }
+
+  const allowedAttempts = record.maxAttempts || maxAttempts;
+  if ((record.attempts || 0) >= allowedAttempts) {
+    record.used = true;
+    await record.save();
+    return {
+      ok: false,
+      status: 400,
+      message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.'
+    };
+  }
+
+  const isMatch = verifyOtpHash(cleanOtp, record.token, scope);
+  if (!isMatch) {
+    record.attempts = (record.attempts || 0) + 1;
+    if (record.attempts >= allowedAttempts) {
+      record.used = true;
+    }
+    await record.save();
+    if (record.attempts >= allowedAttempts) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.'
+      };
+    }
+    const remaining = allowedAttempts - record.attempts;
+    return {
+      ok: false,
+      status: 400,
+      message: `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+    };
+  }
+
+  record.used = true;
+  await record.save();
+  return { ok: true, record };
+};
+
 // @desc    Register user - sends 6-digit verification code & verification link
 // @route   POST /api/auth/register
 exports.register = async (req, res, next) => {
@@ -56,8 +178,20 @@ exports.register = async (req, res, next) => {
     }
 
     const { name, email, phone, password } = req.body;
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanPhone = phone ? phone.trim().replace(/\D/g, '') : undefined;
+    const emailNorm = normalizeEmail(email);
+    if (!emailNorm.valid) {
+      return res.status(400).json({ message: emailNorm.error });
+    }
+    const cleanEmail = emailNorm.email;
+
+    let cleanPhone;
+    if (phone && String(phone).trim()) {
+      const phoneNorm = normalizePhone(phone);
+      if (!phoneNorm.valid) {
+        return res.status(400).json({ message: phoneNorm.error });
+      }
+      cleanPhone = phoneNorm.phone10;
+    }
 
     const existingUser = await User.findOne({
       $or: [
@@ -67,20 +201,30 @@ exports.register = async (req, res, next) => {
     });
 
     if (existingUser) {
+      // Prevent account enumeration: if already verified, do not mutate and return generic response
       if (existingUser.isVerified !== false) {
-        return res.status(400).json({
-          message: existingUser.email === cleanEmail ? 'Email already registered. Please sign in.' : 'Phone number already registered'
+        return res.status(200).json({
+          requireVerification: true,
+          message: 'If this email is eligible for registration, a verification code has been dispatched to your inbox.',
+          email: cleanEmail
         });
-      } else {
-        // User created earlier but unverified: update details and resend code
-        existingUser.name = name.trim();
+      }
+      // Unverified pending account for same email: refresh name/password safely
+      if (existingUser.email === cleanEmail) {
+        existingUser.name = name.trim().slice(0, 100);
         existingUser.password = password;
         if (cleanPhone) existingUser.phone = cleanPhone;
         await existingUser.save();
+      } else {
+        return res.status(200).json({
+          requireVerification: true,
+          message: 'If this email is eligible for registration, a verification code has been dispatched to your inbox.',
+          email: cleanEmail
+        });
       }
     } else {
       await User.create({
-        name: name.trim(),
+        name: name.trim().slice(0, 100),
         email: cleanEmail,
         phone: cleanPhone,
         password,
@@ -88,21 +232,27 @@ exports.register = async (req, res, next) => {
       });
     }
 
-    // Generate 6-digit verification token
-    const token = generateSecureOtp();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 mins
-
-    await VerificationToken.deleteMany({ email: cleanEmail, type: { $in: ['register', 'verify-email'] } });
-    await VerificationToken.create({
+    const challenge = await issueOtpChallenge({
       email: cleanEmail,
-      token,
+      typesToClear: ['register', 'verify-email'],
       type: 'verify-email',
-      expiresAt
+      scope: 'verify-email'
     });
 
+    if (challenge.cooldownBlocked) {
+      res.set('Retry-After', String(challenge.retryAfterSeconds));
+      return res.status(429).json({
+        message: `Please wait ${challenge.retryAfterSeconds} seconds before requesting another verification code.`,
+        retryAfterSeconds: challenge.retryAfterSeconds
+      });
+    }
+
+    const token = challenge.rawOtp;
     const clientUrl = process.env.CLIENT_URL || 'https://friends-collection.vercel.app';
-    const redirectParam = req.body.redirect ? `&redirect=${encodeURIComponent(req.body.redirect)}` : '';
-    const verifyUrl = `${clientUrl}/verify-email?token=${token}&email=${encodeURIComponent(cleanEmail)}${redirectParam}`;
+    const safeRedirect = req.body.redirect && String(req.body.redirect).startsWith('/') && !String(req.body.redirect).startsWith('//')
+      ? `&redirect=${encodeURIComponent(req.body.redirect)}`
+      : '';
+    const verifyUrl = `${clientUrl}/verify-email?token=${token}&email=${encodeURIComponent(cleanEmail)}${safeRedirect}`;
 
     try {
       await sendAccountVerificationEmail({
@@ -116,16 +266,15 @@ exports.register = async (req, res, next) => {
       return res.status(200).json({
         requireVerification: true,
         mailDeliveryWarning: true,
-        message: `Account created! However, our mail dispatch server had a temporary issue sending to ${cleanEmail}. Please check your spam folder, enter your code below, or contact us on WhatsApp (+91 95007 57024).`,
+        message: 'Account created! However, our mail server experienced a temporary delay. Please check your spam folder or try resending shortly.',
         email: cleanEmail,
-        name: name.trim(),
-        debugCode: process.env.NODE_ENV === 'development' ? token : undefined
+        name: name.trim()
       });
     }
 
     res.status(200).json({
       requireVerification: true,
-      message: `A 6-digit verification token and direct activation link have been sent to ${cleanEmail}`,
+      message: `A 6-digit verification code and activation link have been dispatched if ${cleanEmail} is eligible.`,
       email: cleanEmail,
       name: name.trim()
     });
@@ -146,7 +295,6 @@ exports.login = async (req, res, next) => {
     const { email, password } = req.body;
     const loginIdentifier = (email || '').trim().toLowerCase();
 
-    // Check if input matches configured admin username or 'admin'
     const adminUsernames = [
       (process.env.ADMIN_USERNAME || 'admin').toLowerCase(),
       'admin'
@@ -161,16 +309,46 @@ exports.login = async (req, res, next) => {
           ...(adminEmail ? [{ email: adminEmail }] : []),
           { role: 'admin' }
         ]
-      }).select('+password');
+      }).select('+password +failedLoginAttempts +lockUntil');
     } else {
-      user = await User.findOne({ email: loginIdentifier }).select('+password');
+      user = await User.findOne({ email: loginIdentifier }).select('+password +failedLoginAttempts +lockUntil');
+    }
+
+    // Account-level brute-force lock check
+    if (user && user.lockUntil && user.lockUntil > new Date()) {
+      const retryAfterSec = Math.max(1, Math.ceil((user.lockUntil.getTime() - Date.now()) / 1000));
+      res.set('Retry-After', String(retryAfterSec));
+      await logAudit({
+        req,
+        actorId: user._id,
+        actorRole: user.role,
+        action: 'LOGIN_LOCKED_ATTEMPT',
+        targetType: 'user',
+        targetId: user._id,
+        status: 'blocked',
+        details: { email: maskEmail(user.email) }
+      });
+      return res.status(429).json({
+        message: 'Too many failed sign-in attempts. Account temporarily locked. Please wait or reset your password.'
+      });
     }
 
     if (!user || !(await user.comparePassword(password))) {
+      if (user) {
+        const nextFails = (user.failedLoginAttempts || 0) + 1;
+        const update = { failedLoginAttempts: nextFails };
+        if (nextFails >= securityConfig.auth.maxFailedLoginsPerAccount) {
+          update.lockUntil = new Date(Date.now() + securityConfig.auth.accountLockMinutes * 60 * 1000);
+        }
+        await User.updateOne({ _id: user._id }, { $set: update });
+      }
       return res.status(401).json({ message: 'Invalid email/username or password' });
     }
 
-    // Check if user is explicitly unverified (local registration pending token confirmation; admins are always verified)
+    if (user.failedLoginAttempts > 0 || user.lockUntil) {
+      await User.updateOne({ _id: user._id }, { $set: { failedLoginAttempts: 0, lockUntil: null } });
+    }
+
     if (user.role !== 'admin' && user.isVerified === false) {
       return res.status(403).json({
         message: 'Please verify your email address to log in.',
@@ -202,19 +380,42 @@ exports.updateProfile = async (req, res, next) => {
   try {
     const { name, phone, secondaryPhone, gstNumber, address } = req.body;
     const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
 
-    if (name) user.name = name.trim();
-    if (phone !== undefined) user.phone = phone.trim();
-    if (secondaryPhone !== undefined) user.secondaryPhone = secondaryPhone.trim();
-    if (gstNumber !== undefined) user.gstNumber = gstNumber.trim().toUpperCase();
+    if (name && typeof name === 'string') user.name = name.trim().slice(0, 100);
+    if (phone !== undefined) {
+      const p = String(phone || '').trim();
+      if (!p) {
+        user.phone = '';
+      } else {
+        const phoneNorm = normalizePhone(p);
+        if (!phoneNorm.valid) return res.status(400).json({ message: phoneNorm.error });
+        user.phone = phoneNorm.phone10;
+      }
+    }
+    if (secondaryPhone !== undefined) {
+      const sp = String(secondaryPhone || '').trim();
+      if (!sp) {
+        user.secondaryPhone = '';
+      } else {
+        const secNorm = normalizePhone(sp);
+        if (!secNorm.valid) return res.status(400).json({ message: secNorm.error });
+        user.secondaryPhone = secNorm.phone10;
+      }
+    }
+    if (gstNumber !== undefined) user.gstNumber = String(gstNumber || '').trim().toUpperCase().slice(0, 20);
 
     if (address && address.street && address.city && address.pincode) {
-      const cleanStreet = address.street.trim();
-      const cleanCity = address.city.trim();
-      const cleanState = (address.state || '').trim();
-      const cleanPincode = address.pincode.trim();
-      const cleanLabel = (address.label || 'Home').trim();
-      const cleanGst = address.gstNumber ? address.gstNumber.trim().toUpperCase() : (user.gstNumber || '');
+      const pinNorm = normalizePincode(address.pincode);
+      if (!pinNorm.valid) return res.status(400).json({ message: pinNorm.error });
+      const cleanStreet = String(address.street).trim().slice(0, 200);
+      const cleanCity = String(address.city).trim().slice(0, 80);
+      const cleanState = String(address.state || '').trim().slice(0, 80);
+      const cleanPincode = pinNorm.pincode;
+      const cleanLabel = String(address.label || 'Home').trim().slice(0, 40);
+      const cleanGst = address.gstNumber ? String(address.gstNumber).trim().toUpperCase().slice(0, 20) : (user.gstNumber || '');
 
       const existingIdx = user.savedAddresses.findIndex(
         (a) => a.street?.toLowerCase() === cleanStreet.toLowerCase() && a.pincode === cleanPincode
@@ -261,27 +462,48 @@ exports.updateProfile = async (req, res, next) => {
 exports.addAddress = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
     const { label, street, city, state, pincode, phone, secondaryPhone, gstNumber, isDefault } = req.body;
+
+    if (!street || !city || !state || !pincode) {
+      return res.status(400).json({ message: 'Street, city, state, and PIN code are required.' });
+    }
+    const pinNorm = normalizePincode(pincode);
+    if (!pinNorm.valid) return res.status(400).json({ message: pinNorm.error });
+
+    let validPhone = user.phone || '';
+    if (phone && String(phone).trim()) {
+      const pNorm = normalizePhone(phone);
+      if (!pNorm.valid) return res.status(400).json({ message: pNorm.error });
+      validPhone = pNorm.phone10;
+    }
+
+    let validSecPhone = user.secondaryPhone || '';
+    if (secondaryPhone && String(secondaryPhone).trim()) {
+      const spNorm = normalizePhone(secondaryPhone);
+      if (!spNorm.valid) return res.status(400).json({ message: spNorm.error });
+      validSecPhone = spNorm.phone10;
+    }
 
     if (isDefault) {
       user.savedAddresses.forEach((addr) => (addr.isDefault = false));
     }
 
-    const cleanGst = gstNumber ? gstNumber.trim().toUpperCase() : (user.gstNumber || '');
+    const cleanGst = gstNumber ? String(gstNumber).trim().toUpperCase().slice(0, 20) : (user.gstNumber || '');
     if (cleanGst && !user.gstNumber) {
       user.gstNumber = cleanGst;
     }
 
     user.savedAddresses.push({
-      label: label || 'Home',
-      street: street.trim(),
-      city: city.trim(),
-      state: state.trim(),
-      pincode: pincode.trim(),
-      phone: phone ? phone.trim() : (user.phone || ''),
-      secondaryPhone: secondaryPhone ? secondaryPhone.trim() : (user.secondaryPhone || ''),
+      label: String(label || 'Home').trim().slice(0, 40),
+      street: String(street).trim().slice(0, 200),
+      city: String(city).trim().slice(0, 80),
+      state: String(state).trim().slice(0, 80),
+      pincode: pinNorm.pincode,
+      phone: validPhone,
+      secondaryPhone: validSecPhone,
       gstNumber: cleanGst,
-      isDefault: isDefault || user.savedAddresses.length === 0
+      isDefault: Boolean(isDefault) || user.savedAddresses.length === 0
     });
     await user.save();
     res.json(user.savedAddresses);
@@ -306,15 +528,35 @@ exports.updateAddress = async (req, res, next) => {
 
     const { label, street, city, state, pincode, phone, secondaryPhone, gstNumber, isDefault } = req.body;
 
-    if (label !== undefined) addr.label = label.trim() || 'Home';
-    if (street !== undefined) addr.street = street.trim();
-    if (city !== undefined) addr.city = city.trim();
-    if (state !== undefined) addr.state = state.trim();
-    if (pincode !== undefined) addr.pincode = pincode.trim();
-    if (phone !== undefined) addr.phone = phone.trim();
-    if (secondaryPhone !== undefined) addr.secondaryPhone = secondaryPhone.trim();
+    if (label !== undefined) addr.label = String(label || 'Home').trim().slice(0, 40);
+    if (street !== undefined) addr.street = String(street).trim().slice(0, 200);
+    if (city !== undefined) addr.city = String(city).trim().slice(0, 80);
+    if (state !== undefined) addr.state = String(state).trim().slice(0, 80);
+    if (pincode !== undefined) {
+      const pinNorm = normalizePincode(pincode);
+      if (!pinNorm.valid) return res.status(400).json({ message: pinNorm.error });
+      addr.pincode = pinNorm.pincode;
+    }
+    if (phone !== undefined) {
+      const p = String(phone || '').trim();
+      if (!p) addr.phone = '';
+      else {
+        const pNorm = normalizePhone(p);
+        if (!pNorm.valid) return res.status(400).json({ message: pNorm.error });
+        addr.phone = pNorm.phone10;
+      }
+    }
+    if (secondaryPhone !== undefined) {
+      const sp = String(secondaryPhone || '').trim();
+      if (!sp) addr.secondaryPhone = '';
+      else {
+        const spNorm = normalizePhone(sp);
+        if (!spNorm.valid) return res.status(400).json({ message: spNorm.error });
+        addr.secondaryPhone = spNorm.phone10;
+      }
+    }
     if (gstNumber !== undefined) {
-      addr.gstNumber = gstNumber.trim().toUpperCase();
+      addr.gstNumber = String(gstNumber || '').trim().toUpperCase().slice(0, 20);
       if (!user.gstNumber && addr.gstNumber) {
         user.gstNumber = addr.gstNumber;
       }
@@ -398,10 +640,26 @@ exports.googleAuth = async (req, res, next) => {
         return res.status(401).json({ message: 'Google token audience mismatch' });
       }
     } else if (accessToken) {
-      // Verify via Google OAuth2 UserInfo endpoint
+      // Verify accessToken audience/azp against GOOGLE_CLIENT_ID when configured, plus userinfo
       try {
+        const expectedClientId = process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || '';
+        if (expectedClientId) {
+          const tokenInfoRes = await fetch(
+            `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+            { signal: AbortSignal.timeout(5000) }
+          );
+          if (!tokenInfoRes.ok) {
+            return res.status(401).json({ message: 'Invalid or expired Google access token' });
+          }
+          const tokenInfo = await tokenInfoRes.json();
+          if (tokenInfo.aud !== expectedClientId && tokenInfo.azp !== expectedClientId) {
+            return res.status(401).json({ message: 'Google token audience mismatch' });
+          }
+        }
+
         const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${accessToken}` }
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(5000)
         });
         if (response.ok) {
           payload = await response.json();
@@ -427,7 +685,6 @@ exports.googleAuth = async (req, res, next) => {
 
     let user = await User.findOne({ email: cleanEmail });
     if (user) {
-      // Security rule: Prevent Google OAuth from logging in as Admin without password
       if (user.role === 'admin') {
         return res.status(403).json({
           message: 'Admin accounts must sign in using the dedicated Administrator credentials.'
@@ -460,54 +717,44 @@ exports.googleAuth = async (req, res, next) => {
 // @route   POST /api/auth/request-token
 exports.requestVerificationToken = async (req, res, next) => {
   try {
-    const { email } = req.body;
-    if (!email || !/\S+@\S+\.\S+/.test(email)) {
-      return res.status(400).json({ message: 'Please provide a valid email address' });
+    const emailNorm = normalizeEmail(req.body?.email);
+    if (!emailNorm.valid) {
+      return res.status(400).json({ message: emailNorm.error });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = emailNorm.email;
     const existingUser = await User.findOne({ email: cleanEmail });
 
-    // Generate secure 6-digit numeric token
-    const token = generateSecureOtp();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-
-    // Invalidate existing tokens for this email
-    await VerificationToken.deleteMany({ email: cleanEmail });
-
-    await VerificationToken.create({
+    const challenge = await issueOtpChallenge({
       email: cleanEmail,
-      token,
+      typesToClear: ['login', 'register'],
       type: existingUser ? 'login' : 'register',
-      expiresAt
+      scope: 'login-otp'
     });
 
-    if (process.env.NODE_ENV === 'development') {
-      console.log(`🔑 [AUTH OTP] 6-digit login token for ${cleanEmail}: ${token}`);
-    } else {
-      console.log(`🔑 [AUTH OTP] 6-digit verification token generated for ${cleanEmail}`);
+    if (challenge.cooldownBlocked) {
+      res.set('Retry-After', String(challenge.retryAfterSeconds));
+      return res.status(429).json({
+        message: `Please wait ${challenge.retryAfterSeconds} seconds before requesting another code.`,
+        retryAfterSeconds: challenge.retryAfterSeconds
+      });
     }
 
-    // Dispatch branded email via Email Service (HTTP API or Nodemailer SMTP)
     try {
       await sendVerificationTokenEmail({
         to: cleanEmail,
-        token,
+        token: challenge.rawOtp,
         name: existingUser?.name || cleanEmail.split('@')[0]
       });
       res.json({
         success: true,
-        message: `A 6-digit verification code has been sent to ${cleanEmail}`,
-        isExistingUser: Boolean(existingUser)
+        message: `If ${cleanEmail} is valid, a 6-digit verification code has been sent.`
       });
     } catch (mailError) {
       console.error('Mail dispatch error in requestVerificationToken:', mailError.message);
-      // Even if SMTP times out (e.g. Render Free Tier port block), the token is valid in MongoDB for 10 mins!
-      // Return success so the user can enter the 6-digit OTP code rather than being blocked with a 502 error.
       res.json({
         success: true,
-        message: `A 6-digit verification code was generated for ${cleanEmail}. (Check server console or inbox).`,
-        isExistingUser: Boolean(existingUser),
+        message: `If ${cleanEmail} is valid, a 6-digit verification code has been generated.`,
         mailWarning: true
       });
     }
@@ -521,54 +768,27 @@ exports.requestVerificationToken = async (req, res, next) => {
 exports.verifyTokenAndLogin = async (req, res, next) => {
   try {
     const { email, token, name } = req.body;
-    if (!email || !token) {
-      return res.status(400).json({ message: 'Email and verification code are required' });
+    const emailNorm = normalizeEmail(email);
+    if (!emailNorm.valid || !token) {
+      return res.status(400).json({ message: 'Valid email and verification code are required' });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanToken = token.trim();
-
-    const record = await VerificationToken.findOne({
+    const cleanEmail = emailNorm.email;
+    const verification = await verifyOtpChallenge({
       email: cleanEmail,
-      type: { $in: ['login', 'register'] },
-      used: false,
-      expiresAt: { $gt: new Date() }
-    }).sort({ createdAt: -1 });
+      types: ['login', 'register'],
+      submittedOtp: token,
+      scope: 'login-otp'
+    });
 
-    if (!record) {
-      return res.status(400).json({ message: 'Invalid or expired verification code. Please request a new code.' });
+    if (!verification.ok) {
+      return res.status(verification.status).json({ message: verification.message });
     }
-
-    if (record.attempts >= 5) {
-      record.used = true;
-      await record.save();
-      return res.status(400).json({ message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.' });
-    }
-
-    const recordBuf = Buffer.from(record.token, 'utf8');
-    const inputBuf = Buffer.from(cleanToken, 'utf8');
-    const isMatch = recordBuf.length === inputBuf.length && crypto.timingSafeEqual(recordBuf, inputBuf);
-
-    if (!isMatch) {
-      record.attempts = (record.attempts || 0) + 1;
-      if (record.attempts >= 5) {
-        record.used = true;
-      }
-      await record.save();
-      if (record.attempts >= 5) {
-        return res.status(400).json({ message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.' });
-      }
-      const remaining = 5 - record.attempts;
-      return res.status(400).json({ message: `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.` });
-    }
-
-    record.used = true;
-    await record.save();
 
     let user = await User.findOne({ email: cleanEmail });
     if (!user) {
       user = await User.create({
-        name: name ? name.trim() : cleanEmail.split('@')[0],
+        name: name ? String(name).trim().slice(0, 100) : cleanEmail.split('@')[0],
         email: cleanEmail,
         authProvider: 'token',
         role: 'user',
@@ -592,53 +812,26 @@ exports.verifyTokenAndLogin = async (req, res, next) => {
 exports.verifyEmailToken = async (req, res, next) => {
   try {
     const { email, token } = req.body;
-    if (!email || !token) {
+    const emailNorm = normalizeEmail(email);
+    if (!emailNorm.valid || !token) {
       return res.status(400).json({ message: 'Email and verification code are required' });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanToken = token.trim();
-
-    const record = await VerificationToken.findOne({
+    const cleanEmail = emailNorm.email;
+    const verification = await verifyOtpChallenge({
       email: cleanEmail,
-      type: { $in: ['verify-email', 'register'] },
-      used: false,
-      expiresAt: { $gt: new Date() }
-    }).sort({ createdAt: -1 });
+      types: ['verify-email', 'register'],
+      submittedOtp: token,
+      scope: 'verify-email'
+    });
 
-    if (!record) {
-      return res.status(400).json({ message: 'Invalid or expired verification code. Please request a new code.' });
+    if (!verification.ok) {
+      return res.status(verification.status).json({ message: verification.message });
     }
 
-    if (record.attempts >= 5) {
-      record.used = true;
-      await record.save();
-      return res.status(400).json({ message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.' });
-    }
-
-    const recordBuf = Buffer.from(record.token, 'utf8');
-    const inputBuf = Buffer.from(cleanToken, 'utf8');
-    const isMatch = recordBuf.length === inputBuf.length && crypto.timingSafeEqual(recordBuf, inputBuf);
-
-    if (!isMatch) {
-      record.attempts = (record.attempts || 0) + 1;
-      if (record.attempts >= 5) {
-        record.used = true;
-      }
-      await record.save();
-      if (record.attempts >= 5) {
-        return res.status(400).json({ message: 'Too many incorrect attempts. This verification code has been invalidated for security. Please request a new code.' });
-      }
-      const remaining = 5 - record.attempts;
-      return res.status(400).json({ message: `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.` });
-    }
-
-    record.used = true;
-    await record.save();
-
-    let user = await User.findOne({ email: cleanEmail });
+    const user = await User.findOne({ email: cleanEmail });
     if (!user) {
-      return res.status(404).json({ message: 'User account not found' });
+      return res.status(400).json({ message: 'Invalid or expired verification request.' });
     }
 
     user.isVerified = true;
@@ -657,33 +850,42 @@ exports.verifyEmailToken = async (req, res, next) => {
 // @route   POST /api/auth/resend-verification
 exports.resendVerification = async (req, res, next) => {
   try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ message: 'Email is required' });
+    const emailNorm = normalizeEmail(req.body?.email);
+    if (!emailNorm.valid) {
+      return res.status(400).json({ message: emailNorm.error });
     }
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = emailNorm.email;
     const user = await User.findOne({ email: cleanEmail });
-    if (!user) {
-      return res.status(404).json({ message: 'Account not found with this email' });
-    }
-    if (user.isVerified) {
-      return res.status(400).json({ message: 'This account is already verified. Please sign in.' });
+
+    // Non-enumerating response if account does not exist or is already verified
+    if (!user || user.isVerified) {
+      return res.json({
+        success: true,
+        message: 'If this email has an unverified account, a fresh verification code has been dispatched.'
+      });
     }
 
-    const token = generateSecureOtp();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    await VerificationToken.deleteMany({ email: cleanEmail, type: { $in: ['verify-email', 'register'] } });
-    await VerificationToken.create({
+    const challenge = await issueOtpChallenge({
       email: cleanEmail,
-      token,
+      typesToClear: ['verify-email', 'register'],
       type: 'verify-email',
-      expiresAt
+      scope: 'verify-email'
     });
 
+    if (challenge.cooldownBlocked) {
+      res.set('Retry-After', String(challenge.retryAfterSeconds));
+      return res.status(429).json({
+        message: `Please wait ${challenge.retryAfterSeconds} seconds before requesting another verification code.`,
+        retryAfterSeconds: challenge.retryAfterSeconds
+      });
+    }
+
+    const token = challenge.rawOtp;
     const clientUrl = process.env.CLIENT_URL || 'https://friends-collection.vercel.app';
-    const redirectParam = req.body.redirect ? `&redirect=${encodeURIComponent(req.body.redirect)}` : '';
-    const verifyUrl = `${clientUrl}/verify-email?token=${token}&email=${encodeURIComponent(cleanEmail)}${redirectParam}`;
+    const safeRedirect = req.body.redirect && String(req.body.redirect).startsWith('/') && !String(req.body.redirect).startsWith('//')
+      ? `&redirect=${encodeURIComponent(req.body.redirect)}`
+      : '';
+    const verifyUrl = `${clientUrl}/verify-email?token=${token}&email=${encodeURIComponent(cleanEmail)}${safeRedirect}`;
 
     try {
       await sendAccountVerificationEmail({
@@ -694,13 +896,13 @@ exports.resendVerification = async (req, res, next) => {
       });
       res.json({
         success: true,
-        message: `A fresh 6-digit verification code has been sent to ${cleanEmail}`
+        message: 'If this email has an unverified account, a fresh verification code has been dispatched.'
       });
     } catch (mailError) {
       console.error('Mail dispatch error during resend:', mailError.message);
       res.json({
         success: true,
-        message: `A fresh 6-digit verification code was generated for ${cleanEmail}. Check server console or inbox.`,
+        message: 'If this email has an unverified account, a fresh verification code has been prepared.',
         mailWarning: true
       });
     }
@@ -713,45 +915,52 @@ exports.resendVerification = async (req, res, next) => {
 // @route   POST /api/auth/forgot-password-request
 exports.forgotPasswordRequest = async (req, res, next) => {
   try {
-    const { email } = req.body;
-    if (!email || !/\S+@\S+\.\S+/.test(email)) {
-      return res.status(400).json({ message: 'Please enter a valid email address' });
+    const emailNorm = normalizeEmail(req.body?.email);
+    if (!emailNorm.valid) {
+      return res.status(400).json({ message: emailNorm.error });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = emailNorm.email;
     const user = await User.findOne({ email: cleanEmail });
 
+    // Enforce generic non-enumerating response even if account does not exist
     if (!user) {
-      return res.status(404).json({ message: 'No registered account found with this email address' });
+      return res.json({
+        success: true,
+        message: 'If an account matches this email address, a 6-digit password reset code has been sent.'
+      });
     }
 
-    // Generate 6-digit OTP
-    const token = generateSecureOtp();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-
-    await VerificationToken.deleteMany({ email: cleanEmail, type: 'forgot-password' });
-    await VerificationToken.create({
+    const challenge = await issueOtpChallenge({
       email: cleanEmail,
-      token,
+      typesToClear: ['forgot-password'],
       type: 'forgot-password',
-      expiresAt
+      scope: 'forgot-password'
     });
+
+    if (challenge.cooldownBlocked) {
+      res.set('Retry-After', String(challenge.retryAfterSeconds));
+      return res.status(429).json({
+        message: `Please wait ${challenge.retryAfterSeconds} seconds before requesting another reset code.`,
+        retryAfterSeconds: challenge.retryAfterSeconds
+      });
+    }
 
     try {
       await sendForgotPasswordOtpEmail({
         to: cleanEmail,
-        token,
+        token: challenge.rawOtp,
         name: user.name
       });
       res.json({
         success: true,
-        message: `A 6-digit password reset code has been sent to ${cleanEmail}`
+        message: 'If an account matches this email address, a 6-digit password reset code has been sent.'
       });
     } catch (mailError) {
       console.error('Mail dispatch error during forgot password:', mailError.message);
       res.json({
         success: true,
-        message: `A 6-digit password reset code has been generated for ${cleanEmail}. Check server console or inbox.`,
+        message: 'If an account matches this email address, a 6-digit password reset code has been prepared.',
         mailWarning: true
       });
     }
@@ -765,67 +974,58 @@ exports.forgotPasswordRequest = async (req, res, next) => {
 exports.forgotPasswordVerify = async (req, res, next) => {
   try {
     const { email, token, newPassword } = req.body;
-    if (!email || !token || !newPassword) {
+    const emailNorm = normalizeEmail(email);
+    if (!emailNorm.valid || !token || !newPassword) {
       return res.status(400).json({ message: 'Email, OTP code, and new password are required' });
     }
 
-    if (newPassword.length < 6) {
-      return res.status(400).json({ message: 'Password must be at least 6 characters' });
+    if (
+      typeof newPassword !== 'string' ||
+      newPassword.length < securityConfig.auth.minPasswordLength ||
+      newPassword.length > securityConfig.auth.maxPasswordLength
+    ) {
+      return res.status(400).json({
+        message: `Password must be between ${securityConfig.auth.minPasswordLength} and ${securityConfig.auth.maxPasswordLength} characters.`
+      });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanToken = token.trim();
-
-    const record = await VerificationToken.findOne({
+    const cleanEmail = emailNorm.email;
+    const verification = await verifyOtpChallenge({
       email: cleanEmail,
-      type: 'forgot-password',
-      used: false,
-      expiresAt: { $gt: new Date() }
-    }).sort({ createdAt: -1 });
+      types: ['forgot-password'],
+      submittedOtp: token,
+      scope: 'forgot-password'
+    });
 
-    if (!record) {
-      return res.status(400).json({ message: 'Invalid or expired password reset OTP code' });
+    if (!verification.ok) {
+      return res.status(verification.status).json({ message: verification.message });
     }
 
-    if (record.attempts >= 5) {
-      record.used = true;
-      await record.save();
-      return res.status(400).json({ message: 'Too many incorrect attempts. This password reset OTP code has been invalidated for security. Please request a new code.' });
-    }
-
-    const recordBuf = Buffer.from(record.token, 'utf8');
-    const inputBuf = Buffer.from(cleanToken, 'utf8');
-    const isMatch = recordBuf.length === inputBuf.length && crypto.timingSafeEqual(recordBuf, inputBuf);
-
-    if (!isMatch) {
-      record.attempts = (record.attempts || 0) + 1;
-      if (record.attempts >= 5) {
-        record.used = true;
-      }
-      await record.save();
-      if (record.attempts >= 5) {
-        return res.status(400).json({ message: 'Too many incorrect attempts. This password reset OTP code has been invalidated for security. Please request a new code.' });
-      }
-      const remaining = 5 - record.attempts;
-      return res.status(400).json({ message: `Invalid OTP code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.` });
-    }
-
-    record.used = true;
-    await record.save();
-
-    const user = await User.findOne({ email: cleanEmail });
+    const user = await User.findOne({ email: cleanEmail }).select('+failedLoginAttempts +lockUntil');
     if (!user) {
-      return res.status(404).json({ message: 'User account not found' });
+      return res.status(400).json({ message: 'Invalid or expired password reset request.' });
     }
 
-    // Update password (pre-save hook will hash it with bcrypt and increment tokenVersion)
+    // Update password, invalidate all existing sessions & clear lockouts + remaining reset tokens
     user.password = newPassword;
     user.isVerified = true;
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
     user.passwordChangedAt = new Date();
     await user.save();
 
-    // Directly log the user in!
+    await VerificationToken.deleteMany({ email: cleanEmail });
+
+    await logAudit({
+      req,
+      actorId: user._id,
+      actorRole: user.role,
+      action: 'PASSWORD_RESET_SUCCESS',
+      targetType: 'user',
+      targetId: user._id
+    });
+
     return sendAuthResponse(user, 200, res, {
       success: true,
       message: 'Password reset successfully! You are now logged in.'
@@ -887,7 +1087,27 @@ exports.requestEmailChange = async (req, res, next) => {
       newEmailOtp = generateSecureOtp();
     }
 
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const cooldownMs = securityConfig.otp.resendCooldownSeconds * 1000;
+    const recentPending = await VerificationToken.findOne({
+      type: 'change-email',
+      'metadata.userId': user._id.toString(),
+      used: false,
+      expiresAt: { $gt: new Date() }
+    }).sort({ createdAt: -1 });
+
+    if (recentPending && recentPending.lastSentAt) {
+      const elapsed = Date.now() - new Date(recentPending.lastSentAt).getTime();
+      if (elapsed < cooldownMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+        res.set('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+          message: `Please wait ${retryAfterSeconds} seconds before requesting new verification codes.`,
+          retryAfterSeconds
+        });
+      }
+    }
+
+    const expiresAt = new Date(Date.now() + securityConfig.otp.ttlMinutes * 60 * 1000);
 
     // Remove any previous pending change-email tokens for this user
     await VerificationToken.deleteMany({
@@ -895,28 +1115,22 @@ exports.requestEmailChange = async (req, res, next) => {
       'metadata.userId': user._id.toString()
     });
 
-    // Store in VerificationToken
+    // Store HMAC-SHA256 hashes of both OTPs (never raw plaintext OTPs)
     await VerificationToken.create({
       email: currentEmail,
-      token: oldEmailOtp,
+      token: hashOtp(oldEmailOtp, 'change-email-old'),
       type: 'change-email',
+      maxAttempts: securityConfig.otp.maxVerifyAttempts,
+      lastSentAt: new Date(),
       metadata: {
         userId: user._id.toString(),
         newEmail: cleanNewEmail,
         newPhone: cleanPhone,
-        oldEmailOtp,
-        newEmailOtp
+        oldEmailOtpHash: hashOtp(oldEmailOtp, 'change-email-old'),
+        newEmailOtpHash: hashOtp(newEmailOtp, 'change-email-new')
       },
       expiresAt
     });
-
-    if (process.env.NODE_ENV === 'development') {
-      console.log(`\n================ [DUAL OTP EMAIL CHANGE] ================`);
-      console.log(`User: ${user.name} (${user._id})`);
-      console.log(`Current Email: ${currentEmail} -> OTP: [${oldEmailOtp}]`);
-      console.log(`New Email: ${cleanNewEmail} -> OTP: [${newEmailOtp}]`);
-      console.log(`=========================================================\n`);
-    }
 
     // Concurrently dispatch both emails
     try {
@@ -991,7 +1205,8 @@ exports.verifyEmailChange = async (req, res, next) => {
       });
     }
 
-    if (record.attempts >= 5) {
+    const allowedAttempts = record.maxAttempts || securityConfig.otp.maxVerifyAttempts;
+    if ((record.attempts || 0) >= allowedAttempts) {
       record.used = true;
       await record.save();
       return res.status(400).json({
@@ -999,31 +1214,26 @@ exports.verifyEmailChange = async (req, res, next) => {
       });
     }
 
-    const expectedOld = (record.metadata?.oldEmailOtp || record.token || '').toString();
-    const expectedNew = (record.metadata?.newEmailOtp || '').toString();
+    const expectedOld = (record.metadata?.oldEmailOtpHash || record.metadata?.oldEmailOtp || record.token || '').toString();
+    const expectedNew = (record.metadata?.newEmailOtpHash || record.metadata?.newEmailOtp || '').toString();
 
-    const expOldBuf = Buffer.from(expectedOld, 'utf8');
-    const actOldBuf = Buffer.from(cleanOldOtp, 'utf8');
-    const isOldCorrect = expOldBuf.length === actOldBuf.length && crypto.timingSafeEqual(expOldBuf, actOldBuf);
-
-    const expNewBuf = Buffer.from(expectedNew, 'utf8');
-    const actNewBuf = Buffer.from(cleanNewOtp, 'utf8');
-    const isNewCorrect = expNewBuf.length === actNewBuf.length && crypto.timingSafeEqual(expNewBuf, actNewBuf);
+    const isOldCorrect = verifyOtpHash(cleanOldOtp, expectedOld, 'change-email-old');
+    const isNewCorrect = verifyOtpHash(cleanNewOtp, expectedNew, 'change-email-new');
 
     if (!isOldCorrect || !isNewCorrect) {
       record.attempts = (record.attempts || 0) + 1;
-      if (record.attempts >= 5) {
+      if (record.attempts >= allowedAttempts) {
         record.used = true;
       }
       await record.save();
 
-      if (record.attempts >= 5) {
+      if (record.attempts >= allowedAttempts) {
         return res.status(400).json({
           message: 'Too many incorrect attempts. This email change request has been invalidated for security. Please start over.'
         });
       }
 
-      const remaining = 5 - record.attempts;
+      const remaining = allowedAttempts - record.attempts;
       let failMessage = 'Verification failed: ';
       if (!isOldCorrect && !isNewCorrect) {
         failMessage += `Both OTP codes are incorrect. (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`;

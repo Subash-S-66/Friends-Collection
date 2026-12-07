@@ -1,4 +1,5 @@
 const Inquiry = require('../models/Inquiry');
+const { normalizeEmail, normalizePhone, parsePagination } = require('../utils/securityHelpers');
 const {
   sendContactInquiryToBusinessEmail,
   sendContactInquiryConfirmationToUserEmail
@@ -11,17 +12,30 @@ exports.submitInquiry = async (req, res, next) => {
   try {
     const { name, email, phone, subject, message } = req.body;
 
-    if (!name || !name.trim()) {
+    if (!name || !String(name).trim()) {
       return res.status(400).json({ success: false, message: 'Please provide your name.' });
     }
 
-    if (!email || !/\S+@\S+\.\S+/.test(email.trim())) {
+    const emailNorm = normalizeEmail(email);
+    if (!emailNorm.valid) {
       return res.status(400).json({ success: false, message: 'Please provide a valid email address so we can confirm your request.' });
     }
 
-    if (!message || !message.trim()) {
+    let cleanPhone = '';
+    if (phone && String(phone).trim()) {
+      const pNorm = normalizePhone(phone);
+      if (!pNorm.valid) {
+        return res.status(400).json({ success: false, message: pNorm.error });
+      }
+      cleanPhone = pNorm.phone10;
+    }
+
+    if (!message || !String(message).trim()) {
       return res.status(400).json({ success: false, message: 'Please provide your message or inquiry details.' });
     }
+    const cleanName = String(name).trim().slice(0, 100);
+    const cleanSubject = String(subject || 'General Inquiry').trim().slice(0, 150);
+    const cleanMessage = String(message).trim().slice(0, 2000);
 
     // Save inquiry to database if connected
     let savedInquiry = null;
@@ -29,14 +43,14 @@ exports.submitInquiry = async (req, res, next) => {
     if (mongoose.connection.readyState === 1) {
       try {
         savedInquiry = await Inquiry.create({
-          name: name.trim(),
-          email: email.trim().toLowerCase(),
-          phone: (phone || '').trim(),
-          subject: (subject || 'General Inquiry').trim(),
-          message: message.trim(),
+          name: cleanName,
+          email: emailNorm.email,
+          phone: cleanPhone,
+          subject: cleanSubject,
+          message: cleanMessage,
           metadata: {
-            ip: req.ip || req.headers['x-forwarded-for'],
-            userAgent: req.headers['user-agent']
+            ip: String(req.ip || '').slice(0, 64),
+            userAgent: String(req.headers['user-agent'] || '').slice(0, 200)
           }
         });
       } catch (dbErr) {
@@ -46,11 +60,11 @@ exports.submitInquiry = async (req, res, next) => {
 
     const inquiryData = {
       inquiryId: savedInquiry?.inquiryId || `INQ-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`,
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      phone: (phone || '').trim(),
-      subject: (subject || 'General Inquiry').trim(),
-      message: message.trim(),
+      name: cleanName,
+      email: emailNorm.email,
+      phone: cleanPhone,
+      subject: cleanSubject,
+      message: cleanMessage,
       createdAt: savedInquiry?.createdAt || new Date()
     };
 
@@ -96,12 +110,12 @@ exports.submitInquiry = async (req, res, next) => {
 // @access  Private/Admin
 exports.getInquiries = async (req, res, next) => {
   try {
-    const page = parseInt(req.query.page, 10) || 1;
-    const limit = parseInt(req.query.limit, 10) || 20;
-    const skip = (page - 1) * limit;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
 
     const query = {};
-    if (req.query.status) query.status = req.query.status;
+    if (req.query.status && ['new', 'read', 'replied', 'resolved'].includes(String(req.query.status))) {
+      query.status = String(req.query.status);
+    }
 
     const [inquiries, total] = await Promise.all([
       Inquiry.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),

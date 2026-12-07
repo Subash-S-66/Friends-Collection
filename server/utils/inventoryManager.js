@@ -19,15 +19,25 @@ async function deductOrderStockAtomically(items) {
   const deductedItems = [];
 
   for (const item of items) {
-    const qty = Math.max(1, Number(item.quantity) || 1);
-    const productId = (item.product?._id || item.product || '').toString();
-
-    const product = await Product.findById(productId);
-    if (!product) {
+    const qty = Number(item.quantity);
+    if (!Number.isInteger(qty) || qty < 1) {
       await rollbackStockDeduction(deductedItems);
       return {
         success: false,
-        error: `Product not found: ${item.title || productId}`,
+        error: 'Invalid item quantity. Quantity must be a positive whole number.',
+        failedItem: item
+      };
+    }
+    const productId = (item.product?._id || item.product || '').toString();
+
+    const product = await Product.findById(productId);
+    if (!product || product.isActive === false) {
+      await rollbackStockDeduction(deductedItems);
+      return {
+        success: false,
+        error: !product
+          ? `Product not found: ${item.title || productId}`
+          : `"${product.title}" is currently unavailable.`,
         failedItem: item
       };
     }
@@ -115,15 +125,17 @@ async function rollbackStockDeduction(deductedItems) {
 
   for (const entry of deductedItems) {
     try {
+      const qty = Number(entry.quantity);
+      if (!Number.isInteger(qty) || qty <= 0) continue;
       if (entry.variantId) {
         await Product.updateOne(
           { _id: entry.productId, 'variants._id': entry.variantId },
-          { $inc: { stock: entry.quantity, 'variants.$.stock': entry.quantity } }
+          { $inc: { stock: qty, 'variants.$.stock': qty } }
         );
       } else {
         await Product.updateOne(
           { _id: entry.productId },
-          { $inc: { stock: entry.quantity } }
+          { $inc: { stock: qty } }
         );
       }
     } catch (err) {
@@ -132,8 +144,39 @@ async function rollbackStockDeduction(deductedItems) {
   }
 }
 
+/**
+ * Atomically restores inventory for cancelled/refunded order items using $inc.
+ */
+async function restoreOrderItemsAtomically(orderItems) {
+  if (!Array.isArray(orderItems) || orderItems.length === 0) return;
+  const entries = [];
+  for (const item of orderItems) {
+    const qty = Number(item.quantity);
+    if (!item.product || !Number.isInteger(qty) || qty <= 0) continue;
+    const prod = await Product.findById(item.product).select('_id variants');
+    if (!prod) continue;
+    let matchedVariant = null;
+    if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+      const itemSize = norm(item.size);
+      const itemColor = norm(item.color);
+      matchedVariant = prod.variants.find(
+        (v) =>
+          (!itemSize || !v.size || norm(v.size) === itemSize || itemSize.startsWith(norm(v.size))) &&
+          (!itemColor || !v.color || norm(v.color) === itemColor)
+      );
+    }
+    entries.push({
+      productId: prod._id,
+      variantId: matchedVariant ? matchedVariant._id : null,
+      quantity: qty
+    });
+  }
+  await rollbackStockDeduction(entries);
+}
+
 module.exports = {
   deductOrderStockAtomically,
   rollbackStockDeduction,
+  restoreOrderItemsAtomically,
   norm
 };

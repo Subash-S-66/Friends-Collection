@@ -1,14 +1,63 @@
+const mongoose = require('mongoose');
 const Product = require('../models/Product');
 const Category = require('../models/Category');
 const { uploadAndProcessImage, deleteMultipleCloudinaryImages } = require('../config/cloudinary');
 const { getHiddenDepartments, getExcludedCategoryIds } = require('../utils/settingsHelper');
+const { escapeRegex, parsePagination } = require('../utils/securityHelpers');
+const { logAudit } = require('../utils/auditLogger');
+
+/**
+ * Safely parses JSON form-data strings; returns null + attaches parseError flag if malformed.
+ */
+const safeJsonParse = (raw, fallback) => {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, data: fallback };
+  if (typeof raw !== 'string') return { ok: true, data: raw };
+  try {
+    return { ok: true, data: JSON.parse(raw) };
+  } catch {
+    return { ok: false, data: fallback };
+  }
+};
+
+/**
+ * Explicit field allowlist sanitizer for product variants (prevents mass assignment).
+ */
+const sanitizeVariant = (v, imagesList, hasSizes = true) => {
+  const rawList = Array.isArray(v?.images) && v.images.length > 0
+    ? v.images
+    : (v?.image ? [v.image] : []);
+  const resolveRef = (ref) => {
+    if (!ref || typeof ref !== 'string') return '';
+    const m = ref.match(/^__photo_(\d+)__$/);
+    return m ? (imagesList[parseInt(m[1], 10)] || '') : ref;
+  };
+  const resolvedList = rawList.map(resolveRef).filter(Boolean);
+  const primaryImage = resolveRef(v?.image) || resolvedList[0] || '';
+  if (primaryImage && !resolvedList.includes(primaryImage)) {
+    resolvedList.unshift(primaryImage);
+  }
+  const cleanStock = Math.max(0, Number.parseInt(v?.stock, 10) || 0);
+  const out = {
+    size: hasSizes === false ? '' : String(v?.size || '').trim().slice(0, 40),
+    color: String(v?.color || '').trim().slice(0, 60),
+    stock: cleanStock,
+    image: primaryImage,
+    images: resolvedList
+  };
+  if (v?.sku !== undefined) out.sku = String(v.sku || '').trim().slice(0, 60);
+  if (v?.price !== undefined && v.price !== null && v.price !== '' && Number(v.price) > 0) {
+    out.price = Number(v.price);
+  }
+  return out;
+};
 
 // @desc    Get all products (public)
 // @route   GET /api/products
 exports.getProducts = async (req, res, next) => {
   try {
     const hiddenDepartments = await getHiddenDepartments();
-    const { category, subcategory, gender, search, sort, minPrice, maxPrice, inStock, color, size, page = 1, limit = 12, tag } = req.query;
+    const { category, subcategory, gender, search, sort, minPrice, maxPrice, inStock, color, size, tag } = req.query;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 12, maxLimit: 100 });
     const query = { isActive: true };
 
     // Gender filter (women, men, unisex, kids)
@@ -116,7 +165,6 @@ exports.getProducts = async (req, res, next) => {
     else if (sort === 'popular') sortOption = { views: -1 };
     else if (sort === 'newest') sortOption = { createdAt: -1 };
 
-    const skip = (Number(page) - 1) * Number(limit);
     const [total, products] = await Promise.all([
       Product.countDocuments(query),
       Product.find(query)
@@ -125,14 +173,14 @@ exports.getProducts = async (req, res, next) => {
         .populate('subcategory', 'name slug')
         .sort(sortOption)
         .skip(skip)
-        .limit(Number(limit))
+        .limit(limit)
         .lean()
     ]);
 
     res.json({
       products,
-      page: Number(page),
-      pages: Math.ceil(total / Number(limit)),
+      page,
+      pages: Math.ceil(total / limit),
       total
     });
   } catch (error) {
@@ -524,29 +572,30 @@ exports.getRelated = async (req, res, next) => {
 // @route   GET /api/products/admin/all
 exports.adminGetProducts = async (req, res, next) => {
   try {
-    const { page = 1, limit = 50, search, category, subcategory, gender } = req.query;
+    const { search, category, subcategory, gender } = req.query;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
     const query = {};
 
-    if (search) {
+    if (search && typeof search === 'string' && search.trim()) {
+      const escaped = escapeRegex(search.trim().slice(0, 80));
       query.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { tags: { $in: [search.toLowerCase()] } }
+        { title: { $regex: escaped, $options: 'i' } },
+        { tags: { $in: [search.trim().toLowerCase()] } }
       ];
     }
-    if (category) query.category = category;
-    if (subcategory) query.subcategory = subcategory;
-    if (gender && gender !== 'all') query.gender = gender;
+    if (category && mongoose.isValidObjectId(category)) query.category = category;
+    if (subcategory && mongoose.isValidObjectId(subcategory)) query.subcategory = subcategory;
+    if (gender && gender !== 'all') query.gender = String(gender).toLowerCase();
 
-    const skip = (Number(page) - 1) * Number(limit);
     const total = await Product.countDocuments(query);
     const products = await Product.find(query)
       .populate('category', 'name slug')
       .populate('subcategory', 'name slug')
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(Number(limit));
+      .limit(limit);
 
-    res.json({ products, page: Number(page), pages: Math.ceil(total / Number(limit)), total });
+    res.json({ products, page, pages: Math.ceil(total / limit), total });
   } catch (error) {
     next(error);
   }
@@ -568,6 +617,15 @@ exports.createProduct = async (req, res, next) => {
   try {
     const { title, description, price, salePrice, category, subcategory, gender, hasSizes, sizes, colors, variants, colorImages, stock, tags, isFeatured, acceptCashOnDelivery, gstRate } = req.body;
 
+    const cleanPrice = Number(price);
+    if (!Number.isFinite(cleanPrice) || cleanPrice <= 0) {
+      return res.status(400).json({ message: 'Product price must be a positive number.' });
+    }
+    const cleanSalePrice = salePrice ? Number(salePrice) : null;
+    if (cleanSalePrice !== null && (!Number.isFinite(cleanSalePrice) || cleanSalePrice <= 0)) {
+      return res.status(400).json({ message: 'Sale price must be a positive number.' });
+    }
+
     let parsedGstRate = null;
     if (gstRate !== undefined && gstRate !== null && gstRate !== '' && gstRate !== 'null' && gstRate !== 'default') {
       const num = Number(gstRate);
@@ -576,7 +634,15 @@ exports.createProduct = async (req, res, next) => {
       }
     }
 
-    // Process uploaded images with Cloudinary / Sharp (3:4 ratio - 900x1200)
+    const variantsRes = safeJsonParse(variants, []);
+    const colorImagesRes = safeJsonParse(colorImages, []);
+    const sizesRes = safeJsonParse(sizes, []);
+    const colorsRes = safeJsonParse(colors, []);
+    const tagsRes = safeJsonParse(tags, []);
+    if (!variantsRes.ok || !colorImagesRes.ok || !sizesRes.ok || !colorsRes.ok || !tagsRes.ok) {
+      return res.status(400).json({ message: 'Malformed JSON in product configuration fields.' });
+    }
+
     const uploadedImages = [];
     if (req.files && req.files.length > 0) {
       for (const file of req.files) {
@@ -589,92 +655,65 @@ exports.createProduct = async (req, res, next) => {
       return res.status(400).json({ message: 'Please upload at least one product photo (Cover Photo #1)' });
     }
 
-    // Parse variants if provided
-    let parsedVariants = [];
-    if (variants) {
-      parsedVariants = typeof variants === 'string' ? JSON.parse(variants) : variants;
-    }
-    if (Array.isArray(parsedVariants)) {
-      parsedVariants = parsedVariants.map(v => {
-        const rawList = Array.isArray(v.images) && v.images.length > 0
-          ? v.images
-          : (v.image ? [v.image] : []);
-        const resolvedList = rawList.map(ref => resolveImageRef(ref, uploadedImages)).filter(Boolean);
-        const primaryImage = resolveImageRef(v.image, uploadedImages) || resolvedList[0] || '';
-        if (primaryImage && !resolvedList.includes(primaryImage)) {
-          resolvedList.unshift(primaryImage);
-        }
-        return {
-          ...v,
-          image: primaryImage,
-          images: resolvedList
-        };
-      });
+    let parsedSizes = Array.isArray(sizesRes.data) ? sizesRes.data : [];
+    const parsedHasSizes = hasSizes !== undefined
+      ? (hasSizes === 'true' || hasSizes === true)
+      : (parsedSizes.length > 0 && !parsedSizes.includes('No Size'));
+
+    if (!parsedHasSizes) {
+      parsedSizes = [];
     }
 
-    // Parse colorImages if provided
-    let parsedColorImages = [];
-    if (colorImages) {
-      parsedColorImages = typeof colorImages === 'string' ? JSON.parse(colorImages) : colorImages;
-    }
-    if (Array.isArray(parsedColorImages)) {
-      parsedColorImages = parsedColorImages.map(ci => {
-        const rawList = Array.isArray(ci.images) && ci.images.length > 0
-          ? ci.images
-          : (ci.image ? [ci.image] : []);
-        const resolvedList = rawList.map(ref => resolveImageRef(ref, uploadedImages)).filter(Boolean);
-        const primaryImage = resolveImageRef(ci.image, uploadedImages) || resolvedList[0] || '';
-        if (primaryImage && !resolvedList.includes(primaryImage)) {
-          resolvedList.unshift(primaryImage);
-        }
-        return {
-          color: ci.color ? String(ci.color).trim() : '',
-          image: primaryImage,
-          images: resolvedList
-        };
-      });
-    }
+    const parsedVariants = Array.isArray(variantsRes.data)
+      ? variantsRes.data.map((v) => sanitizeVariant(v, uploadedImages, parsedHasSizes))
+      : [];
 
-    // Calculate aggregate stock from variants if defined
-    let calculatedStock = Number(stock) || 0;
+    const parsedColorImages = Array.isArray(colorImagesRes.data)
+      ? colorImagesRes.data.map((ci) => {
+          const rawList = Array.isArray(ci.images) && ci.images.length > 0 ? ci.images : (ci.image ? [ci.image] : []);
+          const resolvedList = rawList.map((ref) => resolveImageRef(ref, uploadedImages)).filter(Boolean);
+          const primaryImage = resolveImageRef(ci.image, uploadedImages) || resolvedList[0] || '';
+          if (primaryImage && !resolvedList.includes(primaryImage)) resolvedList.unshift(primaryImage);
+          return {
+            color: ci.color ? String(ci.color).trim().slice(0, 60) : '',
+            image: primaryImage,
+            images: resolvedList
+          };
+        })
+      : [];
+
+    let calculatedStock = Math.max(0, Number.parseInt(stock, 10) || 0);
     if (parsedVariants.length > 0) {
       calculatedStock = parsedVariants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0);
     }
 
-    // Parse sizes & colors
-    let parsedSizes = sizes ? (typeof sizes === 'string' ? JSON.parse(sizes) : sizes) : [];
-    const parsedColors = colors ? (typeof colors === 'string' ? JSON.parse(colors) : colors) : [];
-
-    const parsedHasSizes = hasSizes !== undefined
-      ? (hasSizes === 'true' || hasSizes === true)
-      : (Array.isArray(parsedSizes) && parsedSizes.length > 0 && !parsedSizes.includes('No Size'));
-
-    if (!parsedHasSizes) {
-      parsedSizes = [];
-      if (Array.isArray(parsedVariants)) {
-        parsedVariants = parsedVariants.map(v => ({ ...v, size: '' }));
-      }
-    }
-
     const product = await Product.create({
-      title,
+      title: String(title || '').trim().slice(0, 200),
       description,
-      price: Number(price),
-      salePrice: salePrice ? Number(salePrice) : null,
+      price: cleanPrice,
+      salePrice: cleanSalePrice,
       images: uploadedImages,
       category,
       subcategory: subcategory && subcategory !== 'null' && subcategory !== '' ? subcategory : null,
       gender: gender || 'women',
       hasSizes: parsedHasSizes,
       sizes: parsedSizes,
-      colors: parsedColors,
+      colors: Array.isArray(colorsRes.data) ? colorsRes.data : [],
       variants: parsedVariants,
       colorImages: parsedColorImages,
       stock: calculatedStock,
-      tags: tags ? (typeof tags === 'string' ? JSON.parse(tags) : tags) : [],
+      tags: Array.isArray(tagsRes.data) ? tagsRes.data : [],
       isFeatured: isFeatured === 'true' || isFeatured === true,
       acceptCashOnDelivery: acceptCashOnDelivery === 'true' || acceptCashOnDelivery === true,
       gstRate: parsedGstRate
+    });
+
+    await logAudit({
+      req,
+      action: 'ADMIN_CREATE_PRODUCT',
+      targetType: 'product',
+      targetId: product._id,
+      details: { title: product.title, price: product.price, stock: product.stock }
     });
 
     const populated = await Product.findById(product._id)
@@ -696,10 +735,33 @@ exports.updateProduct = async (req, res, next) => {
     const prevStock = product.stock || 0;
     const { title, description, price, salePrice, category, subcategory, gender, hasSizes, sizes, colors, variants, colorImages, stock, tags, isFeatured, isActive, acceptCashOnDelivery, existingImages, gstRate } = req.body;
 
-    if (title) product.title = title;
+    if (price !== undefined) {
+      const p = Number(price);
+      if (!Number.isFinite(p) || p <= 0) return res.status(400).json({ message: 'Product price must be positive.' });
+      product.price = p;
+    }
+    if (salePrice !== undefined) {
+      if (salePrice === null || salePrice === '' || salePrice === 'null') {
+        product.salePrice = null;
+      } else {
+        const sp = Number(salePrice);
+        if (!Number.isFinite(sp) || sp <= 0) return res.status(400).json({ message: 'Sale price must be positive.' });
+        product.salePrice = sp;
+      }
+    }
+
+    const sizesRes = sizes !== undefined ? safeJsonParse(sizes, []) : { ok: true };
+    const colorsRes = colors !== undefined ? safeJsonParse(colors, []) : { ok: true };
+    const existingRes = existingImages !== undefined ? safeJsonParse(existingImages, []) : { ok: true, data: product.images };
+    const colorImagesRes = colorImages !== undefined ? safeJsonParse(colorImages, []) : { ok: true };
+    const variantsRes = variants !== undefined ? safeJsonParse(variants, []) : { ok: true };
+    const tagsRes = tags !== undefined ? safeJsonParse(tags, []) : { ok: true };
+    if (!sizesRes.ok || !colorsRes.ok || !existingRes.ok || !colorImagesRes.ok || !variantsRes.ok || !tagsRes.ok) {
+      return res.status(400).json({ message: 'Malformed JSON in product update fields.' });
+    }
+
+    if (title) product.title = String(title).trim().slice(0, 200);
     if (description !== undefined) product.description = description;
-    if (price) product.price = Number(price);
-    if (salePrice !== undefined) product.salePrice = salePrice ? Number(salePrice) : null;
     if (category) product.category = category;
     if (subcategory !== undefined) {
       product.subcategory = subcategory && subcategory !== 'null' && subcategory !== '' ? subcategory : null;
@@ -709,22 +771,19 @@ exports.updateProduct = async (req, res, next) => {
       product.hasSizes = hasSizes === 'true' || hasSizes === true;
     }
     if (sizes !== undefined) {
-      const parsedSizes = typeof sizes === 'string' ? JSON.parse(sizes) : sizes;
+      const parsedSizes = sizesRes.data;
       if (product.hasSizes === false || (Array.isArray(parsedSizes) && parsedSizes.includes('No Size'))) {
         product.hasSizes = false;
         product.sizes = [];
       } else {
-        product.sizes = parsedSizes;
+        product.sizes = Array.isArray(parsedSizes) ? parsedSizes : [];
       }
     } else if (product.hasSizes === false) {
       product.sizes = [];
     }
-    if (colors) product.colors = typeof colors === 'string' ? JSON.parse(colors) : colors;
+    if (colors) product.colors = Array.isArray(colorsRes.data) ? colorsRes.data : [];
 
-    // Process images first so finalImages is available to resolve slot references
-    let keepImages = existingImages ? (typeof existingImages === 'string' ? JSON.parse(existingImages) : existingImages) : product.images;
-    if (!Array.isArray(keepImages)) keepImages = [];
-
+    let keepImages = Array.isArray(existingRes.data) ? existingRes.data : [];
     const newImageUrls = [];
     if (req.files && req.files.length > 0) {
       for (const file of req.files) {
@@ -738,57 +797,32 @@ exports.updateProduct = async (req, res, next) => {
     }
     product.images = finalImages;
 
-    if (colorImages !== undefined) {
-      let parsedColorImages = typeof colorImages === 'string' ? JSON.parse(colorImages) : colorImages;
-      if (Array.isArray(parsedColorImages)) {
-        product.colorImages = parsedColorImages.map(ci => {
-          const rawList = Array.isArray(ci.images) && ci.images.length > 0
-            ? ci.images
-            : (ci.image ? [ci.image] : []);
-          const resolvedList = rawList.map(ref => resolveImageRef(ref, finalImages)).filter(Boolean);
-          const primaryImage = resolveImageRef(ci.image, finalImages) || resolvedList[0] || '';
-          if (primaryImage && !resolvedList.includes(primaryImage)) {
-            resolvedList.unshift(primaryImage);
-          }
-          return {
-            color: ci.color ? String(ci.color).trim() : '',
-            image: primaryImage,
-            images: resolvedList
-          };
-        });
-      }
+    if (colorImages !== undefined && Array.isArray(colorImagesRes.data)) {
+      product.colorImages = colorImagesRes.data.map((ci) => {
+        const rawList = Array.isArray(ci.images) && ci.images.length > 0 ? ci.images : (ci.image ? [ci.image] : []);
+        const resolvedList = rawList.map((ref) => resolveImageRef(ref, finalImages)).filter(Boolean);
+        const primaryImage = resolveImageRef(ci.image, finalImages) || resolvedList[0] || '';
+        if (primaryImage && !resolvedList.includes(primaryImage)) resolvedList.unshift(primaryImage);
+        return {
+          color: ci.color ? String(ci.color).trim().slice(0, 60) : '',
+          image: primaryImage,
+          images: resolvedList
+        };
+      });
     }
 
-    if (variants !== undefined) {
-      let parsedVariants = typeof variants === 'string' ? JSON.parse(variants) : variants;
-      if (Array.isArray(parsedVariants)) {
-        product.variants = parsedVariants.map(v => {
-          const rawList = Array.isArray(v.images) && v.images.length > 0
-            ? v.images
-            : (v.image ? [v.image] : []);
-          const resolvedList = rawList.map(ref => resolveImageRef(ref, finalImages)).filter(Boolean);
-          const primaryImage = resolveImageRef(v.image, finalImages) || resolvedList[0] || '';
-          if (primaryImage && !resolvedList.includes(primaryImage)) {
-            resolvedList.unshift(primaryImage);
-          }
-          return {
-            ...v,
-            size: product.hasSizes === false ? '' : (v.size || ''),
-            image: primaryImage,
-            images: resolvedList
-          };
-        });
-        if (parsedVariants.length > 0) {
-          product.stock = parsedVariants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0);
-        } else if (stock !== undefined) {
-          product.stock = Number(stock);
-        }
+    if (variants !== undefined && Array.isArray(variantsRes.data)) {
+      product.variants = variantsRes.data.map((v) => sanitizeVariant(v, finalImages, product.hasSizes));
+      if (product.variants.length > 0) {
+        product.stock = product.variants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0);
+      } else if (stock !== undefined) {
+        product.stock = Math.max(0, Number.parseInt(stock, 10) || 0);
       }
     } else if (stock !== undefined) {
-      product.stock = Number(stock);
+      product.stock = Math.max(0, Number.parseInt(stock, 10) || 0);
     }
 
-    if (tags) product.tags = typeof tags === 'string' ? JSON.parse(tags) : tags;
+    if (tags) product.tags = Array.isArray(tagsRes.data) ? tagsRes.data : [];
     if (isFeatured !== undefined) product.isFeatured = isFeatured === 'true' || isFeatured === true;
     if (isActive !== undefined) product.isActive = isActive === 'true' || isActive === true;
     if (acceptCashOnDelivery !== undefined) {
@@ -806,6 +840,13 @@ exports.updateProduct = async (req, res, next) => {
     }
 
     await product.save();
+    await logAudit({
+      req,
+      action: 'ADMIN_UPDATE_STOCK',
+      targetType: 'product',
+      targetId: product._id,
+      details: { prevStock, newStock: product.stock }
+    });
 
     // If restocked from 0, automatically alert waitlisted customers!
     if (prevStock <= 0 && product.stock > 0) {
@@ -854,6 +895,13 @@ exports.updateStock = async (req, res, next) => {
     }
 
     await product.save();
+    await logAudit({
+      req,
+      action: 'ADMIN_UPDATE_STOCK',
+      targetType: 'product',
+      targetId: product._id,
+      details: { prevStock, newStock: product.stock }
+    });
 
     // If restocked from 0, automatically alert waitlisted customers!
     if (prevStock <= 0 && product.stock > 0) {
@@ -891,6 +939,13 @@ exports.deleteProduct = async (req, res, next) => {
 
     // Delete the product record from MongoDB
     await Product.findByIdAndDelete(req.params.id);
+    await logAudit({
+      req,
+      action: 'ADMIN_DELETE_PRODUCT',
+      targetType: 'product',
+      targetId: product._id,
+      details: { title: product.title }
+    });
 
     // Safely delete associated images from Cloudinary storage
     if (allImages.length > 0) {
@@ -937,6 +992,13 @@ exports.toggleProductStatus = async (req, res, next) => {
 
     product.isActive = !product.isActive;
     await product.save();
+    await logAudit({
+      req,
+      action: 'ADMIN_TOGGLE_PRODUCT',
+      targetType: 'product',
+      targetId: product._id,
+      details: { isActive: product.isActive }
+    });
 
     res.json({
       success: true,
@@ -958,6 +1020,13 @@ exports.toggleProductCod = async (req, res, next) => {
 
     product.acceptCashOnDelivery = product.acceptCashOnDelivery === false ? true : false;
     await product.save();
+    await logAudit({
+      req,
+      action: 'ADMIN_TOGGLE_PRODUCT_COD',
+      targetType: 'product',
+      targetId: product._id,
+      details: { acceptCashOnDelivery: product.acceptCashOnDelivery }
+    });
 
     res.json({
       success: true,

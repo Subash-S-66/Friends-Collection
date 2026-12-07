@@ -8,14 +8,14 @@ const {
 } = require('../controllers/notificationController');
 const { auth, optionalAuth } = require('../middleware/auth');
 const admin = require('../middleware/admin');
-const { authLimiter } = require('../middleware/rateLimiter');
+const { cartLimiter, orderTrackLimiter, adminLimiter } = require('../middleware/rateLimiter');
 
 // Customer endpoints
-router.post('/subscribe', authLimiter, optionalAuth, subscribeBackInStock);
-router.get('/status', optionalAuth, checkSubscription);
+router.post('/subscribe', cartLimiter, optionalAuth, subscribeBackInStock);
+router.get('/status', orderTrackLimiter, optionalAuth, checkSubscription);
 
 // Admin endpoints
-router.post('/admin/notify/:productId', auth, admin, notifySubscribers);
-router.get('/admin/all', auth, admin, adminGetSubscriptions);
+router.post('/admin/notify/:productId', auth, admin, adminLimiter, notifySubscribers);
+router.get('/admin/all', auth, admin, adminLimiter, adminGetSubscriptions);
 
 module.exports = router;

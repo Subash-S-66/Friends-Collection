@@ -1042,10 +1042,16 @@ const CampaignManager = () => {
                   </h3>
                 )}
 
-                {/* Formatted HTML Body */}
+                {/* Formatted HTML Body (Sanitized preview) */}
                 <div
                   className="text-xs sm:text-sm text-[#44403C] leading-relaxed space-y-3"
-                  dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                  dangerouslySetInnerHTML={{
+                    __html: (bodyHtml || '')
+                      .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base|form|svg)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+                      .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base|form|svg)\b[^>]*\/?>/gi, '')
+                      .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+                      .replace(/(href|src)\s*=\s*(["']?)\s*(javascript:|vbscript:|data:text\/html)/gi, '$1=$2#blocked:')
+                  }}
                 />
 
                 {/* Coupon Code Box */}
@@ -1113,7 +1119,71 @@ const CampaignManager = () => {
           </button>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile & Tablet Cards (< lg) */}
+        <div className="lg:hidden divide-y divide-neutral-100">
+          {loading ? (
+            <div className="py-10 text-center">
+              <div className="w-8 h-8 border-4 border-accent-300 border-t-primary rounded-full animate-spin mx-auto" />
+            </div>
+          ) : campaigns.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs text-neutral-400">
+              No campaigns created yet. Select a festival template above and click &quot;Save Draft&quot;!
+            </div>
+          ) : (
+            campaigns.map((c) => (
+              <div
+                key={c._id}
+                onClick={() => handleSelectCampaign(c)}
+                className="p-4 space-y-2 hover:bg-neutral-50/80 cursor-pointer text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-bold text-neutral-900 truncate">{c.title}</p>
+                    <p className="text-neutral-600 truncate mt-0.5">{c.subject}</p>
+                  </div>
+                  <span
+                    className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                      c.status === 'sent'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : c.status === 'sending'
+                        ? 'bg-blue-100 text-blue-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {c.status === 'sent' ? 'Sent' : c.status === 'sending' ? 'Sending' : 'Draft'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    {c.couponCode && <span className="font-mono font-bold text-primary bg-primary/5 px-2 py-0.5 rounded">{c.couponCode}</span>}
+                    <span className="text-neutral-500">{c.recipientCount > 0 ? `${c.recipientCount} Inboxes` : 'Draft'}</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCampaign(c)}
+                      className="p-2 rounded-lg text-neutral-600 hover:text-primary hover:bg-neutral-100"
+                      title="Edit Campaign"
+                    >
+                      <HiOutlinePencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteCampaign(c._id, e)}
+                      className="p-2 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50"
+                      title="Delete"
+                    >
+                      <HiOutlineTrash className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table (lg+ unchanged) */}
+        <div className="hidden lg:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 text-neutral-600 uppercase font-semibold border-b border-neutral-200">
               <tr>

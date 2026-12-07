@@ -438,6 +438,20 @@ const OrderManager = () => {
     toast.success('Copied to clipboard!');
   };
 
+  const handleCodModeration = async (updates) => {
+    if (!selectedOrder) return;
+    try {
+      const res = await API.put(`/orders/admin/${selectedOrder._id}/cod-review`, updates);
+      if (res.data?.order) {
+        setSelectedOrder(res.data.order);
+        setOrders((prev) => prev.map((o) => (o._id === res.data.order._id ? res.data.order : o)));
+      }
+      toast.success('COD risk / confirmation status updated!');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to update COD moderation');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -522,7 +536,90 @@ const OrderManager = () => {
 
       {/* Orders Table */}
       <div className="bg-white rounded-3xl border border-accent-100 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile & Tablet Order Cards (< lg) */}
+        <div className="lg:hidden divide-y divide-neutral-100">
+          {loading ? (
+            <div className="py-12 text-center">
+              <div className="w-8 h-8 border-4 border-accent-300 border-t-primary rounded-full animate-spin mx-auto" />
+              <span className="text-xs text-neutral-400 mt-2 block">Loading customer orders...</span>
+            </div>
+          ) : orders.length === 0 ? (
+            <div className="py-12 text-center text-xs text-neutral-400">No matching orders found.</div>
+          ) : (
+            orders.map((order) => {
+              const currentStatusVal = (order.status === 'pending' || order.status === 'yet_to_move') ? 'order_received' : (order.status || 'order_received');
+              return (
+                <div key={order._id} className="p-4 space-y-3 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-bold text-neutral-900">{order.orderId}</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          order.paymentMethod === 'razorpay' ? 'bg-purple-100 text-purple-800' : 'bg-neutral-100 text-neutral-700'
+                        }`}>
+                          {order.paymentMethod === 'razorpay' ? 'Razorpay' : 'COD'}
+                        </span>
+                        {order.codVerification?.manualReviewRequired && !order.codVerification?.codConfirmed && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">
+                            Review COD
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-bold text-neutral-800 mt-1 truncate">{order.customer?.name}</p>
+                      <a href={`tel:+91${order.customer?.phone}`} className="text-neutral-500 hover:text-primary inline-flex items-center gap-1 font-mono text-[11px]">
+                        <HiOutlinePhone className="w-3.5 h-3.5 text-accent-700" />
+                        +91 {order.customer?.phone}
+                      </a>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="font-numeric font-bold text-sm text-primary block">
+                        {formatPrice((order.totalAmount || 0) + (order.shippingCharge || 0))}
+                      </span>
+                      <span className="text-[10px] text-neutral-400">
+                        {new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
+                    <select
+                      value={currentStatusVal}
+                      disabled={Boolean(rowUpdating[order._id])}
+                      onChange={(e) => handleQuickStatusUpdate(e, order._id, e.target.value, currentStatusVal)}
+                      className="px-2.5 py-1.5 rounded-lg border border-neutral-200 text-xs font-bold bg-white cursor-pointer"
+                    >
+                      <option value="order_received">Order Received</option>
+                      <option value="confirmed">Confirmed</option>
+                      <option value="shipped">Shipped</option>
+                      <option value="delivered">Delivered</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadInvoice(order)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent-50 text-accent-800 border border-accent-200 font-bold text-[11px] cursor-pointer"
+                      >
+                        <HiOutlineDownload className="w-3.5 h-3.5" />
+                        <span>Invoice</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openOrderModal(order)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-neutral-100 text-neutral-800 font-semibold text-[11px] cursor-pointer"
+                      >
+                        <HiOutlineEye className="w-3.5 h-3.5" />
+                        <span>Details</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table (lg+ unchanged) */}
+        <div className="hidden lg:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 font-bold uppercase tracking-wider text-[10px]">
               <tr>
@@ -1333,6 +1430,58 @@ const OrderManager = () => {
               );
             })()}
 
+            {/* COD Verification & Abuse Moderation (COD Orders) */}
+            {selectedOrder.paymentMethod === 'cod' && (
+              <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-neutral-900">COD Security &amp; Risk Moderation</h4>
+                    <p className="text-[11px] text-neutral-500">
+                      OTP Verified: {selectedOrder.codVerification?.otpVerified ? 'Yes' : 'No'} •{' '}
+                      {selectedOrder.codVerification?.manualReviewRequired && !selectedOrder.codVerification?.codConfirmed
+                        ? 'Pending Boutique Confirmation'
+                        : 'Confirmed for COD'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!selectedOrder.codVerification?.codConfirmed && (
+                      <button
+                        type="button"
+                        onClick={() => handleCodModeration({ codConfirmed: true })}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                      >
+                        Confirm COD Order
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCodModeration({ disableCodForCustomer: true, flagReason: 'Flagged by admin during COD review' })}
+                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer"
+                    >
+                      Disable Customer COD
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="font-semibold text-neutral-700">Delivery Outcome:</span>
+                  {['none', 'delivered', 'rto', 'refused'].map((outcome) => (
+                    <button
+                      key={outcome}
+                      type="button"
+                      onClick={() => handleCodModeration({ deliveryOutcome: outcome })}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase cursor-pointer border ${
+                        (selectedOrder.codVerification?.deliveryOutcome || 'none') === outcome
+                          ? 'bg-primary text-white border-primary'
+                          : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-100'
+                      }`}
+                    >
+                      {outcome}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Admin Notes */}
             <div>
               <label className="block text-xs font-bold text-neutral-700 mb-1">Internal Admin Notes</label>
@@ -1346,8 +1495,8 @@ const OrderManager = () => {
             </div>
 
             {/* Action Buttons */}
-            <div className="pt-2 border-t border-neutral-100 flex flex-col sm:flex-row items-center justify-between gap-3">
-              <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="pt-2 border-t border-neutral-100 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <button
                   type="button"
                   disabled={updatingStatus}

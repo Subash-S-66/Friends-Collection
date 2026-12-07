@@ -90,7 +90,34 @@ const orderSchema = new mongoose.Schema({
   },
   securityAudit: {
     ipAddress: { type: String, default: '', select: false },
-    userAgent: { type: String, default: '', select: false }
+    userAgent: { type: String, default: '', select: false },
+    riskScore: { type: Number, default: 0, select: false },
+    riskReasons: { type: [String], default: [], select: false },
+    addressFingerprint: { type: String, default: '', index: true },
+    orderFingerprint: { type: String, default: '', index: true }
+  },
+  idempotencyKey: {
+    type: String,
+    trim: true,
+    sparse: true,
+    unique: true
+  },
+  codVerification: {
+    otpVerified: { type: Boolean, default: false },
+    manualReviewRequired: { type: Boolean, default: false },
+    codConfirmed: { type: Boolean, default: false },
+    codConfirmedAt: { type: Date },
+    codConfirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    deliveryOutcome: {
+      type: String,
+      enum: ['none', 'delivered', 'rto', 'refused', 'cancelled'],
+      default: 'none'
+    },
+    adminNotes: { type: String, default: '' }
+  },
+  stockRestored: {
+    type: Boolean,
+    default: false
   }
 }, { timestamps: true });
 

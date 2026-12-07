@@ -80,7 +80,7 @@ const OrderTracking = () => {
 
   const handleDownloadInvoice = async () => {
     if (!order?.orderId) return;
-    const trackingPhone = phone || order.customer?.phone || '';
+    const trackingPhone = phoneInput || urlPhone || order.customer?.phone || '';
     const phoneParam = trackingPhone ? `?phone=${encodeURIComponent(trackingPhone)}` : '';
     await confirmDownload({
       title: 'Download Tax Invoice',

@@ -1,4 +1,36 @@
 const Settings = require('../models/Settings');
+const securityConfig = require('../config/securityConfig');
+const { hashOtp, verifyOtpHash, maskEmail } = require('../utils/securityHelpers');
+const { logAudit } = require('../utils/auditLogger');
+
+const ALLOWED_SETTINGS_KEYS = new Set([
+  'heroSection',
+  'heroBadge',
+  'heroTitle',
+  'heroDescription',
+  'heroCtaText',
+  'heroCtaLink',
+  'storeVisitText',
+  'heroCarouselEnabled',
+  'heroCarouselType',
+  'heroCarouselTransition',
+  'heroCarouselInterval',
+  'homepageCuration',
+  'invoiceSettings',
+  'announcementBar',
+  'siteAnnouncement',
+  'shippingCharge',
+  'freeShippingThreshold',
+  'shippingFee',
+  'contactInfo',
+  'themeConfig',
+  'hiddenDepartments',
+  'codEnabled',
+  'codMaxAmount',
+  'codMaxActiveOrders',
+  'codAlwaysRequireGuestOtp',
+  'codBlockedPincodes'
+]);
 
 // @desc    Get public settings
 // @route   GET /api/settings
@@ -36,8 +68,19 @@ exports.getSettings = async (req, res, next) => {
 // @route   PUT /api/settings/admin/:key
 exports.updateSetting = async (req, res, next) => {
   try {
+    const key = String(req.params.key || '').trim();
+    if (!ALLOWED_SETTINGS_KEYS.has(key)) {
+      return res.status(400).json({ message: `Unsupported setting key: ${key}` });
+    }
     const { value } = req.body;
     const Banner = require('../models/Banner');
+
+    await logAudit({
+      req,
+      action: 'ADMIN_UPDATE_SETTING',
+      targetType: 'settings',
+      targetId: key
+    });
 
     // Support combined hero batch update
     if (req.params.key === 'heroSection' && typeof value === 'object') {
@@ -213,12 +256,7 @@ exports.adminGetSettings = async (req, res, next) => {
   }
 };
 
-const maskEmail = (email) => {
-  if (!email || !email.includes('@')) return email;
-  const [local, domain] = email.split('@');
-  if (local.length <= 2) return `${local[0]}*@${domain}`;
-  return `${local.slice(0, 2)}${'*'.repeat(Math.max(2, local.length - 4))}${local.slice(-2)}@${domain}`;
-};
+// maskEmail imported from ../utils/securityHelpers
 
 // @desc    Send OTP to admin email for authorized signature modification
 // @route   POST /api/settings/admin/signature-otp
@@ -230,18 +268,38 @@ exports.requestSignatureOtp = async (req, res, next) => {
     const adminEmail = (req.user?.email || process.env.ADMIN_EMAIL || 'friends.collection06@gmail.com').trim().toLowerCase();
     const adminName = req.user?.name || 'Administrator';
 
-    // Generate 6-digit OTP using cryptographically secure PRNG
+    const cooldownMs = securityConfig.otp.resendCooldownSeconds * 1000;
+    const recent = await VerificationToken.findOne({
+      email: adminEmail,
+      type: 'signature-change',
+      used: false,
+      expiresAt: { $gt: new Date() }
+    }).sort({ createdAt: -1 });
+    if (recent && recent.lastSentAt) {
+      const elapsed = Date.now() - new Date(recent.lastSentAt).getTime();
+      if (elapsed < cooldownMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+        res.set('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+          message: `Please wait ${retryAfterSeconds} seconds before requesting another signature OTP.`
+        });
+      }
+    }
+
+    // Generate 6-digit OTP using cryptographically secure PRNG and store HMAC hash
     const crypto = require('crypto');
     const otp = crypto.randomInt(100000, 1000000).toString();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const expiresAt = new Date(Date.now() + securityConfig.otp.ttlMinutes * 60 * 1000);
 
     // Delete any previous active signature-change tokens
     await VerificationToken.deleteMany({ email: adminEmail, type: 'signature-change' });
 
     await VerificationToken.create({
       email: adminEmail,
-      token: otp,
+      token: hashOtp(otp, 'signature-change'),
       type: 'signature-change',
+      maxAttempts: securityConfig.otp.maxVerifyAttempts,
+      lastSentAt: new Date(),
       expiresAt
     });
 
@@ -300,7 +358,8 @@ exports.verifyAndSaveSignature = async (req, res, next) => {
       });
     }
 
-    if (tokenRecord.attempts >= 5) {
+    const maxAttempts = tokenRecord.maxAttempts || securityConfig.otp.maxVerifyAttempts;
+    if ((tokenRecord.attempts || 0) >= maxAttempts) {
       tokenRecord.used = true;
       await tokenRecord.save();
       return res.status(400).json({
@@ -308,24 +367,21 @@ exports.verifyAndSaveSignature = async (req, res, next) => {
       });
     }
 
-    const crypto = require('crypto');
-    const recordBuf = Buffer.from(tokenRecord.token, 'utf8');
-    const inputBuf = Buffer.from(cleanOtp, 'utf8');
-    const isMatch = recordBuf.length === inputBuf.length && crypto.timingSafeEqual(recordBuf, inputBuf);
+    const isMatch = verifyOtpHash(cleanOtp, tokenRecord.token, 'signature-change');
 
     if (!isMatch) {
       tokenRecord.attempts = (tokenRecord.attempts || 0) + 1;
-      if (tokenRecord.attempts >= 5) {
+      if (tokenRecord.attempts >= maxAttempts) {
         tokenRecord.used = true;
       }
       await tokenRecord.save();
 
-      if (tokenRecord.attempts >= 5) {
+      if (tokenRecord.attempts >= maxAttempts) {
         return res.status(400).json({
           message: 'Too many incorrect attempts. This signature verification OTP has been invalidated for security. Please request a new code.'
         });
       }
-      const remaining = 5 - tokenRecord.attempts;
+      const remaining = maxAttempts - tokenRecord.attempts;
       return res.status(400).json({
         message: `Invalid OTP code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
       });

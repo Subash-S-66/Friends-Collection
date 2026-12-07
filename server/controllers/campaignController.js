@@ -50,6 +50,9 @@ exports.getCampaignById = async (req, res, next) => {
   }
 };
 
+const { sanitizeCampaignHtml, sanitizeHttpUrl } = require('../utils/securityHelpers');
+const { logAudit } = require('../utils/auditLogger');
+
 // @desc    Create new campaign (admin)
 // @route   POST /api/campaigns/admin
 exports.createCampaign = async (req, res, next) => {
@@ -72,20 +75,31 @@ exports.createCampaign = async (req, res, next) => {
       return res.status(400).json({ message: 'Campaign Title, Subject, and Content are required' });
     }
 
+    const safeCtaUrl = ctaUrl
+      ? sanitizeHttpUrl(ctaUrl, { allowRelative: true }) || 'https://friends-collection.vercel.app/shop'
+      : 'https://friends-collection.vercel.app/shop';
+
     const campaign = await Campaign.create({
-      title,
-      subject,
-      preheader: preheader || subject,
-      badgeText: badgeText || 'FESTIVE SPECIAL OFFER',
-      headline: headline || '',
-      bannerImage: bannerImage || '',
-      bodyHtml,
-      ctaText: ctaText || 'Explore Festive Collection',
-      ctaUrl: ctaUrl || 'https://friends-collection.vercel.app/shop',
-      couponCode: couponCode || '',
+      title: String(title).trim().slice(0, 150),
+      subject: String(subject).trim().slice(0, 200),
+      preheader: String(preheader || subject).trim().slice(0, 250),
+      badgeText: String(badgeText || 'FESTIVE SPECIAL OFFER').trim().slice(0, 80),
+      headline: String(headline || '').trim().slice(0, 180),
+      bannerImage: bannerImage ? sanitizeHttpUrl(bannerImage, { allowRelative: true }) : '',
+      bodyHtml: sanitizeCampaignHtml(bodyHtml),
+      ctaText: String(ctaText || 'Explore Festive Collection').trim().slice(0, 80),
+      ctaUrl: safeCtaUrl,
+      couponCode: String(couponCode || '').trim().slice(0, 40),
       targetAudience: targetAudience || 'all',
       status: 'draft',
       sentBy: req.user._id
+    });
+
+    await logAudit({
+      req,
+      action: 'ADMIN_CREATE_CAMPAIGN',
+      targetType: 'campaign',
+      targetId: campaign._id
     });
 
     res.status(201).json(campaign);
@@ -109,7 +123,15 @@ exports.updateCampaign = async (req, res, next) => {
     ];
 
     fields.forEach((f) => {
-      if (req.body[f] !== undefined) campaign[f] = req.body[f];
+      if (req.body[f] === undefined) return;
+      if (f === 'bodyHtml') {
+        campaign[f] = sanitizeCampaignHtml(req.body[f]);
+      } else if (f === 'ctaUrl' || f === 'bannerImage') {
+        const cleaned = sanitizeHttpUrl(req.body[f], { allowRelative: true });
+        if (cleaned || !req.body[f]) campaign[f] = cleaned;
+      } else {
+        campaign[f] = req.body[f];
+      }
     });
 
     await campaign.save();

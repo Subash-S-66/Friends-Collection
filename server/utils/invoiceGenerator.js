@@ -611,7 +611,7 @@ async function generateInvoicePdf(orderInput, customSettings = null) {
         doc.fillColor(MUTED).font('Helvetica').fontSize(8);
         doc.text('Subtotal:', totalsX + 14, totalsY + 10);
         doc.fillColor(DARK).font('Helvetica-Bold')
-          .text(`INR ${orderSubtotal.toLocaleString('en-IN')}`, totalsX + 110, totalsY + 10, { align: 'right', width: 96 });
+          .text(`INR ${totalProductsAmount.toLocaleString('en-IN')}`, totalsX + 110, totalsY + 10, { align: 'right', width: 96 });
 
         doc.fillColor(MUTED).font('Helvetica')
           .text('Delivery Charge:', totalsX + 14, totalsY + 24);
@@ -701,21 +701,24 @@ async function generateInvoicePdf(orderInput, customSettings = null) {
         .fontSize(6.8)
         .text(cfg.notes || 'This is an authentic computer-generated Tax Invoice and requires no physical signature.', 32, footerY + 30, { width: 330, lineBreak: false });
 
-      // Right Column: Signatory block with signature image
+      // Right Column: Signatory block with signature image (strict path traversal & MIME validation)
       let sigRendered = false;
       if (cfg.signatureImage) {
         try {
           let sigImgSource = null;
           if (typeof cfg.signatureImage === 'string') {
-            if (cfg.signatureImage.startsWith('data:image')) {
+            if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(cfg.signatureImage)) {
               const base64Data = cfg.signatureImage.split(',')[1];
-              sigImgSource = Buffer.from(base64Data, 'base64');
-            } else {
-              const localSigPath = cfg.signatureImage.startsWith('/')
-                ? path.join(__dirname, '..', cfg.signatureImage)
-                : path.join(__dirname, '../uploads', cfg.signatureImage);
-              if (fs.existsSync(localSigPath)) {
-                sigImgSource = localSigPath;
+              if (base64Data && base64Data.length < 2 * 1024 * 1024) {
+                sigImgSource = Buffer.from(base64Data, 'base64');
+              }
+            } else if (!cfg.signatureImage.includes('..') && !cfg.signatureImage.startsWith('data:')) {
+              const uploadsRoot = path.resolve(__dirname, '../uploads');
+              const cleanedRel = cfg.signatureImage.replace(/^\/+uploads\/+/i, '').replace(/^\/+/, '');
+              const candidatePath = path.resolve(uploadsRoot, cleanedRel);
+              const allowedExt = /\.(png|jpe?g|webp|gif)$/i.test(candidatePath);
+              if (allowedExt && candidatePath.startsWith(uploadsRoot + path.sep) && fs.existsSync(candidatePath)) {
+                sigImgSource = candidatePath;
               }
             }
           }

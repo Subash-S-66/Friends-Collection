@@ -61,6 +61,8 @@ exports.adminGetBanners = async (req, res, next) => {
   }
 };
 
+const { sanitizeHttpUrl } = require('../utils/securityHelpers');
+
 // @desc    Create banner (admin)
 // @route   POST /api/banners/admin
 exports.createBanner = async (req, res, next) => {
@@ -78,6 +80,7 @@ exports.createBanner = async (req, res, next) => {
       return res.status(400).json({ message: 'Banner image is required' });
     }
 
+    const safeCtaLink = ctaLink ? sanitizeHttpUrl(ctaLink, { allowRelative: true }) || '/shop' : '/shop';
     const imageUrl = await uploadAndProcessImage(req.file.buffer, req.file.originalname, 'friends_collections/banners');
 
     const banner = await Banner.create({
@@ -85,7 +88,7 @@ exports.createBanner = async (req, res, next) => {
       subtitle: subtitle || '',
       image: imageUrl,
       ctaText: ctaText || 'Shop Now',
-      ctaLink: ctaLink || '/shop',
+      ctaLink: safeCtaLink,
       priority: Number(priority) || (totalBanners + 1),
       isActive: isActive !== 'false' && isActive !== false
     });
@@ -107,7 +110,13 @@ exports.updateBanner = async (req, res, next) => {
     if (title !== undefined) banner.title = title;
     if (subtitle !== undefined) banner.subtitle = subtitle;
     if (ctaText !== undefined) banner.ctaText = ctaText;
-    if (ctaLink !== undefined) banner.ctaLink = ctaLink;
+    if (ctaLink !== undefined) {
+      const cleaned = sanitizeHttpUrl(ctaLink, { allowRelative: true });
+      if (!cleaned && ctaLink) {
+        return res.status(400).json({ message: 'Invalid banner CTA URL protocol.' });
+      }
+      banner.ctaLink = cleaned || '/shop';
+    }
     if (priority !== undefined) banner.priority = Number(priority);
     if (isActive !== undefined) banner.isActive = isActive === 'true' || isActive === true;
 

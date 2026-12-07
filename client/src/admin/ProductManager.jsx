@@ -1661,7 +1661,98 @@ const ProductManager = () => {
 
       {/* Products Table with Variant Accordion */}
       <div className="bg-white rounded-3xl border border-neutral-200 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile & Tablet Responsive Product Cards (< lg) */}
+        <div className="lg:hidden divide-y divide-neutral-100">
+          {loading ? (
+            <div className="py-12 text-center">
+              <div className="w-8 h-8 border-4 border-accent-300 border-t-primary rounded-full animate-spin mx-auto" />
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="py-12 px-4 text-center text-xs text-neutral-400">
+              No dresses found matching &ldquo;{searchTerm}&rdquo;.
+            </div>
+          ) : (
+            paginatedProducts.map((prod) => (
+              <div key={prod._id} className="p-4 space-y-3 text-xs">
+                <div className="flex items-start gap-3">
+                  <img
+                    src={getImageUrl(prod.images?.[0])}
+                    alt={prod.title}
+                    onError={(e) => handleImageError(e, '/fallback-product.png')}
+                    className="w-14 h-18 object-cover object-top rounded-xl border border-neutral-200 bg-neutral-100 shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-bold text-neutral-900 text-sm truncate">{prod.title}</p>
+                      <span className="font-numeric font-bold text-primary shrink-0">
+                        {formatPrice(prod.salePrice || prod.price)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-500 mt-0.5 truncate">
+                      {prod.category?.name || 'Unassigned'} • {prod.gender || 'women'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        (prod.stock || 0) > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                      }`}>
+                        Stock: {prod.stock || 0}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        prod.isActive !== false ? 'bg-blue-50 text-blue-700' : 'bg-neutral-200 text-neutral-700'
+                      }`}>
+                        {prod.isActive !== false ? 'Visible' : 'Hidden'}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        prod.acceptCashOnDelivery !== false ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                      }`}>
+                        {prod.acceptCashOnDelivery !== false ? 'COD On' : 'No COD'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleProductStatus(prod)}
+                      className="px-2.5 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-[11px] font-bold cursor-pointer"
+                    >
+                      {prod.isActive !== false ? 'Hide' : 'Show'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleProductCod(prod)}
+                      className="px-2.5 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-[11px] font-bold cursor-pointer"
+                    >
+                      {prod.acceptCashOnDelivery !== false ? 'Disable COD' : 'Enable COD'}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(prod)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary/10 text-primary text-[11px] font-bold cursor-pointer"
+                    >
+                      <HiOutlinePencil className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(prod._id, prod.title)}
+                      className="p-1.5 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                      title="Delete"
+                    >
+                      <HiOutlineTrash className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table (lg+ unchanged) */}
+        <div className="hidden lg:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 text-neutral-600 uppercase font-semibold border-b border-neutral-200">
               <tr>

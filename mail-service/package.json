@@ -1,0 +1,15 @@
+{
+  "name": "friends-collections-mail-service",
+  "version": "1.0.0",
+  "description": "Dedicated secure mail relay microservice for Friends Collections (Nodemailer SMTP primary with Brevo & Resend HTTP fallback)",
+  "private": true,
+  "scripts": {
+    "test": "node --test --test-force-exit --test-reporter=spec tests/*.test.js"
+  },
+  "dependencies": {
+    "nodemailer": "^10.6.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

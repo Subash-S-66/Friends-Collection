@@ -141,7 +141,7 @@ const Dashboard = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <button
             onClick={fetchDashboardData}
             className="p-2.5 rounded-xl border border-neutral-200 bg-white text-neutral-600 hover:text-primary transition-colors shadow-xs"
@@ -189,7 +189,7 @@ const Dashboard = () => {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
           {[
             { key: 'women', name: "Women's Studio", emoji: '🌸', subtitle: 'Sarees, Kurtis, Lehengas' },
             { key: 'men', name: "Men's Studio", emoji: '👔', subtitle: 'Shirts, Kurtas, Trousers' },
@@ -327,7 +327,7 @@ const Dashboard = () => {
             to="/admin/categories"
             className="group bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs hover:border-primary hover:shadow-md transition-all flex flex-col justify-between space-y-3"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
               <div className="w-11 h-11 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center text-lg shadow-2xs group-hover:scale-110 transition-transform">
                 🏷️
               </div>
@@ -352,7 +352,7 @@ const Dashboard = () => {
             to="/admin/products"
             className="group bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs hover:border-primary hover:shadow-md transition-all flex flex-col justify-between space-y-3"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
               <div className="w-11 h-11 rounded-2xl bg-primary-50 text-primary flex items-center justify-center text-lg shadow-2xs group-hover:scale-110 transition-transform">
                 👗
               </div>
@@ -377,7 +377,7 @@ const Dashboard = () => {
             to="/admin/campaigns"
             className="group bg-white p-5 rounded-3xl border border-accent-200 shadow-xs hover:border-accent-400 hover:shadow-md transition-all flex flex-col justify-between space-y-3 bg-gradient-to-br from-accent-50/20 to-white"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
               <div className="w-11 h-11 rounded-2xl bg-amber-50 text-amber-800 flex items-center justify-center text-lg shadow-2xs group-hover:scale-110 transition-transform">
                 🪔
               </div>
@@ -407,7 +407,7 @@ const Dashboard = () => {
             to="/admin/orders"
             className="group bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs hover:border-primary hover:shadow-md transition-all flex flex-col justify-between space-y-3"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
               <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-800 flex items-center justify-center text-lg shadow-2xs group-hover:scale-110 transition-transform">
                 📦
               </div>
@@ -432,7 +432,7 @@ const Dashboard = () => {
             to="/admin/banners"
             className="group bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs hover:border-primary hover:shadow-md transition-all flex flex-col justify-between space-y-3"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
               <div className="w-11 h-11 rounded-2xl bg-purple-50 text-purple-700 flex items-center justify-center text-lg shadow-2xs group-hover:scale-110 transition-transform">
                 🖼️
               </div>
@@ -457,7 +457,7 @@ const Dashboard = () => {
             to="/admin/settings"
             className="group bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs hover:border-primary hover:shadow-md transition-all flex flex-col justify-between space-y-3"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
               <div className="w-11 h-11 rounded-2xl bg-neutral-100 text-neutral-700 flex items-center justify-center text-lg shadow-2xs group-hover:scale-110 transition-transform">
                 🎨
               </div>
@@ -495,7 +495,76 @@ const Dashboard = () => {
           </Link>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile & Tablet Responsive Cards (< lg) */}
+        <div className="lg:hidden divide-y divide-neutral-100">
+          {recentOrders.length === 0 ? (
+            <div className="py-8 text-center text-xs text-neutral-400">No orders placed yet.</div>
+          ) : (
+            recentOrders.map((order) => (
+              <div key={order._id} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-mono font-bold text-neutral-900 block">{order.orderId}</span>
+                    <p className="font-bold text-neutral-800 mt-0.5 truncate">{order.customer?.name}</p>
+                    <a
+                      href={`tel:+91${order.customer?.phone}`}
+                      className="text-neutral-500 hover:text-primary inline-flex items-center gap-1 mt-0.5"
+                    >
+                      <HiOutlinePhone className="w-3.5 h-3.5" />
+                      +91 {order.customer?.phone}
+                    </a>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="font-numeric font-bold text-sm text-neutral-900 block">
+                      {formatPrice(order.totalAmount + (order.shippingCharge || 0))}
+                    </span>
+                    <span className="text-[10px] text-neutral-400">
+                      {new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-neutral-500 truncate">
+                  {order.items?.length} {order.items?.length === 1 ? 'item' : 'items'} — {order.items?.map((i) => i.title).join(', ')}
+                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <select
+                    value={order.status === 'pending' || order.status === 'yet_to_move' ? 'order_received' : (order.status || 'order_received')}
+                    onChange={(e) => handleQuickStatusChange(order._id, e.target.value)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border focus:outline-none cursor-pointer ${
+                      order.status === 'pending' || order.status === 'yet_to_move' || order.status === 'order_received'
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : order.status === 'confirmed'
+                        ? 'bg-blue-50 text-blue-800 border-blue-300'
+                        : order.status === 'shipped'
+                        ? 'bg-purple-50 text-purple-800 border-purple-300'
+                        : order.status === 'delivered'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                        : 'bg-red-50 text-red-800 border-red-300'
+                    }`}
+                  >
+                    <option value="order_received">Order Received</option>
+                    <option value="confirmed">Confirmed</option>
+                    <option value="shipped">Shipped</option>
+                    <option value="delivered">Delivered</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                  <span
+                    className={`inline-block px-2 py-1 rounded text-[10px] font-bold ${
+                      order.paymentStatus === 'paid'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    {order.paymentStatus === 'paid' ? 'Paid' : 'Payment Pending'}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table (lg+ unchanged) */}
+        <div className="hidden lg:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 text-neutral-600 uppercase font-semibold border-b border-neutral-200">
               <tr>

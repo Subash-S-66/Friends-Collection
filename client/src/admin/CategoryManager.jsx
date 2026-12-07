@@ -827,7 +827,85 @@ const CategoryManager = () => {
         /* TABLE FORMAT VIEW (Clean, Responsive, One-Click Toggle)  */
         /* ======================================================== */
         <div className="bg-white rounded-3xl border border-neutral-200 shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Mobile & Tablet Category Cards (< lg) */}
+          <div className="lg:hidden divide-y divide-neutral-100">
+            {paginatedCategories.map((cat) => {
+              const isParent = !cat.parent;
+              const isVisible = cat.isActive !== false;
+              const catItems = getCategoryProducts(cat._id);
+              return (
+                <div key={cat._id} className={`p-4 space-y-3 text-xs ${!isVisible ? 'opacity-65 bg-neutral-50/60' : ''}`}>
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-xl bg-neutral-100 border border-neutral-200 overflow-hidden shrink-0 flex items-center justify-center">
+                      {cat.image ? (
+                        <img
+                          src={getImageUrl(cat.image)}
+                          alt={cat.name}
+                          onError={(e) => handleImageError(e, '/fallback-product.png')}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <HiOutlinePhotograph className="w-5 h-5 text-neutral-300" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-neutral-900 text-sm truncate">{cat.name}</p>
+                      <p className="text-[11px] font-mono text-neutral-400 truncate">/{cat.slug}</p>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-neutral-100 text-neutral-700">
+                          {cat.gender || 'women'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-50 text-accent-800">
+                          {isParent ? 'Main' : 'Sub'} • {catItems.length} items
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStatus(cat)}
+                      disabled={togglingId === cat._id}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                        isVisible ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-neutral-200 text-neutral-600'
+                      }`}
+                    >
+                      {isVisible ? 'Visible' : 'Hidden'}
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {isParent && (
+                        <button
+                          type="button"
+                          onClick={() => openAddModal(cat._id, cat.gender)}
+                          className="px-2.5 py-1.5 rounded-lg bg-accent-100 text-accent-800 text-[11px] font-bold cursor-pointer"
+                        >
+                          + Sub
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(cat)}
+                        className="px-2.5 py-1.5 rounded-lg bg-neutral-100 text-neutral-700 text-[11px] font-bold cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(cat, isParent)}
+                        className="p-1.5 text-neutral-400 hover:text-red-600 rounded-lg cursor-pointer"
+                        title="Delete Category"
+                      >
+                        <HiOutlineTrash className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table (lg+ unchanged) */}
+          <div className="hidden lg:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-cream/40 border-b border-neutral-200 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">

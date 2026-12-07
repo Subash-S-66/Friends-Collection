@@ -14,16 +14,18 @@ const {
 const { auth } = require('../middleware/auth');
 const admin = require('../middleware/admin');
 const upload = require('../middleware/upload');
+const { validateUploadedImages } = require('../middleware/upload');
+const { adminLimiter, uploadLimiter, createConcurrencyLimiter } = require('../middleware/rateLimiter');
 
-// All campaign routes are protected by auth and admin middleware
-router.use(auth, admin);
+// All campaign routes are protected by auth, admin, and admin rate limits
+router.use(auth, admin, adminLimiter);
 
 router.get('/admin', getCampaigns);
 router.post('/admin', createCampaign);
-router.post('/admin/upload-banner', upload.single('banner'), uploadCampaignBanner);
+router.post('/admin/upload-banner', uploadLimiter, upload.single('banner'), validateUploadedImages, uploadCampaignBanner);
 router.post('/admin/preview', previewCampaign);
-router.post('/admin/test', sendTestEmail);
-router.post('/admin/send/:id', sendCampaignBlast);
+router.post('/admin/test', createConcurrencyLimiter({ name: 'camp-test', maxConcurrent: 2 }), sendTestEmail);
+router.post('/admin/send/:id', createConcurrencyLimiter({ name: 'camp-blast', maxConcurrent: 1 }), sendCampaignBlast);
 router.get('/admin/:id', getCampaignById);
 router.put('/admin/:id', updateCampaign);
 router.delete('/admin/:id', deleteCampaign);

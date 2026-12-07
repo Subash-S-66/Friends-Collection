@@ -11,6 +11,22 @@ Modern full-stack e-commerce web platform for **Friends Collections**, Jamalia, 
 
 ---
 
+## 📚 Project & Security Documentation
+- [**Complete Site & API Documentation**](file:///c:/Users/subash/projects/loki/SITE_DOCUMENTATION.md) — Every storefront page, admin panel feature, backend route, database schema, and Vercel Mail Relay overview.
+- [**Security Guide (For Store Owners & Non-Programmers)**](file:///c:/Users/subash/projects/loki/SECURITY_GUIDE_FOR_USERS.md) — Plain-English explanation of fraud/bot/hacker protections and Admin Panel moderation tools.
+- [**Security Reference (For Developers)**](file:///c:/Users/subash/projects/loki/SECURITY_DEVELOPER_GUIDE.md) — Technical architecture, mitigations matrix, environment thresholds, and automated security tests.
+- [**Dedicated Mail Service (`mail-service/`)**](file:///c:/Users/subash/projects/loki/mail-service/README.md) — Standalone Vercel Nodemailer relay setup guide.
+
+---
+
+## 📚 Project & Security Documentation
+- [**Complete Site & API Documentation**](./SITE_DOCUMENTATION.md) — Every storefront page, admin panel feature, backend route, database schema, and Vercel Mail Relay overview.
+- [**Security Guide (For Store Owners & Non-Programmers)**](./SECURITY_GUIDE_FOR_USERS.md) — Plain-English explanation of fraud/bot/hacker protections and Admin Panel moderation tools.
+- [**Security Reference (For Developers)**](./SECURITY_DEVELOPER_GUIDE.md) — Technical architecture, mitigations matrix, environment thresholds, and automated security tests.
+- [**Dedicated Mail Service (`mail-service/`)**](./mail-service/README.md) — Standalone Vercel Nodemailer relay setup guide.
+
+---
+
 ## 🛠️ Tech Stack
 - **Frontend**: React 19, Vite, Tailwind CSS, Framer Motion, React Icons, React Hot Toast, React Router v7
 - **Backend**: Node.js, Express, MongoDB (Mongoose), JWT, Multer

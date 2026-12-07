@@ -86,9 +86,22 @@ function isDepartmentHidden(gender, hiddenList = []) {
   return hiddenList.includes(gender.trim().toLowerCase());
 }
 
+/**
+ * Reads a single Store Settings entry by key safely with fallback default.
+ */
+async function getSettingValue(key, defaultValue = undefined) {
+  try {
+    const doc = await Settings.findOne({ key }).lean();
+    return doc && doc.value !== undefined ? doc.value : defaultValue;
+  } catch {
+    return defaultValue;
+  }
+}
+
 module.exports = {
   getHiddenDepartments,
   getExcludedCategoryIds,
   flushCategoryHelperCache,
-  isDepartmentHidden
+  isDepartmentHidden,
+  getSettingValue
 };

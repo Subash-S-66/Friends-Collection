@@ -11,17 +11,20 @@ const cors = require('cors');
 const helmet = require('helmet');
 const compression = require('compression');
 const connectDB = require('./config/db');
+const securityConfig = require('./config/securityConfig');
 const errorHandler = require('./middleware/errorHandler');
 const { generalLimiter } = require('./middleware/rateLimiter');
 
-// Connect to MongoDB
-connectDB();
+// Connect to MongoDB when run directly (test suites manage isolated DB connections)
+if (require.main === module && process.env.NODE_ENV !== 'test') {
+  connectDB();
+}
 
 const app = express();
 
-// Security Hardening: Hide tech stack details & configure trust proxy
+// Security Hardening: Hide tech stack details & configure trusted proxy hops safely
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', securityConfig.trustProxy);
 
 // Security Headers via Helmet
 app.use(helmet({
@@ -72,7 +75,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key']
 }));
 
 // Global Rate Limiting
@@ -177,6 +180,7 @@ app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/campaigns', require('./routes/campaigns'));
 app.use('/api/cart', require('./routes/cart'));
 app.use('/api/contact', require('./routes/contact'));
+app.use('/api/security', require('./routes/security'));
 
 const mongoose = require('mongoose');
 
@@ -221,14 +225,7 @@ const healthCheckHandler = (req, res) => {
     },
     database: {
       status: dbStateNames[dbState] || 'unknown',
-      connected: isDbConnected,
-      host: mongoose.connection.host || 'Atlas Cluster'
-    },
-    system: {
-      memoryHeapUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
-      memoryHeapTotalMB: Math.round(mem.heapTotal / 1024 / 1024),
-      memoryRssMB: Math.round(mem.rss / 1024 / 1024),
-      nodeVersion: process.version
+      connected: isDbConnected
     }
   };
 
@@ -283,36 +280,41 @@ app.use((req, res, next) => {
 app.use(errorHandler);
 
 // Process-level unhandled exception & rejection safety nets
-process.on('unhandledRejection', (reason, promise) => {
-  console.error('Unhandled Rejection at:', promise, 'reason:', reason);
-});
-
-process.on('uncaughtException', (err) => {
-  console.error('Uncaught Exception thrown:', err);
-});
-
-const PORT = process.env.PORT || 5000;
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n🚀 Friends Collections Server running on port ${PORT}`);
-  console.log(`   Environment: ${process.env.NODE_ENV}`);
-  console.log(`   API: http://localhost:${PORT}/api`);
-  console.log(`   Frontend: ${process.env.CLIENT_URL || 'Integrated SPA'}\n`);
-});
-
-// Graceful shutdown on SIGTERM / SIGINT (for container / cloud host restarts)
-const handleGracefulShutdown = (signal) => {
-  console.log(`\n🛑 ${signal} received. Initiating graceful server shutdown...`);
-  server.close(async () => {
-    console.log('HTTP server closed.');
-    try {
-      await mongoose.connection.close(false);
-      console.log('MongoDB connection cleanly closed.');
-    } catch (e) {
-      console.error('Error closing MongoDB connection:', e);
-    }
-    process.exit(0);
+if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled Rejection:', reason?.message || reason);
   });
-};
 
-process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
+  process.on('uncaughtException', (err) => {
+    console.error('Uncaught Exception:', err?.message || err);
+  });
+
+  const PORT = process.env.PORT || 5000;
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`\n🚀 Friends Collections Server running on port ${PORT}`);
+    console.log(`   Environment: ${process.env.NODE_ENV}`);
+    console.log(`   API: http://localhost:${PORT}/api`);
+    console.log(`   Frontend: ${process.env.CLIENT_URL || 'Integrated SPA'}\n`);
+  });
+
+  // Graceful shutdown on SIGTERM / SIGINT (for container / cloud host restarts)
+  const handleGracefulShutdown = (signal) => {
+    console.log(`\n🛑 ${signal} received. Initiating graceful server shutdown...`);
+    server.close(async () => {
+      console.log('HTTP server closed.');
+      try {
+        await mongoose.connection.close(false);
+        console.log('MongoDB connection cleanly closed.');
+      } catch (e) {
+        console.error('Error closing MongoDB connection:', e);
+      }
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
+}
+
+module.exports = app;
+module.exports.app = app;

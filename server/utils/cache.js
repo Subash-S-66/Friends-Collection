@@ -7,7 +7,7 @@ const cacheStore = new Map();
 const MAX_CACHE_ENTRIES = 500;
 
 // Periodic cleanup of expired keys every 3 minutes
-setInterval(() => {
+const cacheCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [key, entry] of cacheStore.entries()) {
     if (entry.expiresAt <= now) {
@@ -15,6 +15,7 @@ setInterval(() => {
     }
   }
 }, 3 * 60 * 1000);
+if (cacheCleanupTimer.unref) cacheCleanupTimer.unref();
 
 /**
  * Express middleware to cache GET requests for a specified number of seconds

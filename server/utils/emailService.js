@@ -1,8 +1,95 @@
+const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const path = require('path');
 const fs = require('fs');
 
 let transporter = null;
+
+/**
+ * Signed HTTPS relay to the dedicated Vercel mail-service (handles Nodemailer SMTP + fallback outside Render).
+ */
+const sendViaMailRelay = async ({ from, to, replyTo, subject, html, text, attachments }) => {
+  const rawUrl = (process.env.MAIL_RELAY_URL || '').trim();
+  const secret = (process.env.MAIL_RELAY_SECRET || '').trim();
+  if (!rawUrl || !secret) {
+    throw new Error('MAIL_RELAY_URL or MAIL_RELAY_SECRET is not configured');
+  }
+
+  let parsedUrl;
+  try {
+    const cleanBase = rawUrl.replace(/\/+$/, '');
+    const targetUrl = cleanBase.endsWith('/api/send') ? cleanBase : `${cleanBase}/api/send`;
+    parsedUrl = new URL(targetUrl);
+  } catch {
+    throw new Error('Invalid MAIL_RELAY_URL');
+  }
+
+  const isLocal = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === 'localhost';
+  if (parsedUrl.protocol !== 'https:' && !isLocal) {
+    throw new Error('MAIL_RELAY_URL must use HTTPS');
+  }
+
+  const normalizedAttachments = Array.isArray(attachments)
+    ? attachments
+        .map((att) => {
+          let contentBase64 = '';
+          if (att.content) {
+            contentBase64 = Buffer.isBuffer(att.content)
+              ? att.content.toString('base64')
+              : Buffer.from(att.content).toString('base64');
+          } else if (att.path && fs.existsSync(att.path)) {
+            contentBase64 = fs.readFileSync(att.path).toString('base64');
+          }
+          return contentBase64
+            ? {
+                filename: att.filename || 'attachment',
+                contentBase64,
+                ...(att.contentType ? { contentType: att.contentType } : {})
+              }
+            : null;
+        })
+        .filter(Boolean)
+    : [];
+
+  const bodyStr = JSON.stringify({
+    from,
+    to,
+    ...(replyTo ? { replyTo } : {}),
+    subject,
+    ...(html ? { html } : {}),
+    ...(text ? { text } : {}),
+    ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {})
+  });
+
+  const timestamp = Date.now().toString();
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const signature = crypto
+    .createHmac('sha256', secret)
+    .update(`${timestamp}.${nonce}.${bodyStr}`)
+    .digest('hex');
+
+  const response = await fetch(parsedUrl.toString(), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${secret}`,
+      'X-Mail-Timestamp': timestamp,
+      'X-Mail-Nonce': nonce,
+      'X-Mail-Signature': signature
+    },
+    body: bodyStr,
+    signal: AbortSignal.timeout(10000)
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Mail relay error (${response.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = await response.json();
+  console.log(`✅ [Email Service] Successfully sent via Vercel Mail Relay (${data.provider || 'relay'}):`, data.messageId);
+  return { messageId: data.messageId || `relay-${Date.now()}`, provider: data.provider || 'vercel-mail-relay' };
+};
 
 // HTTP-based Email Sender via Brevo REST API (HTTPS Port 443 - 100% reliable on Render Free Tier)
 const sendViaBrevo = async ({ from, to, replyTo, subject, html, text, attachments }) => {
@@ -156,15 +243,80 @@ const getSmtpTransporter = () => {
   return smtpTransporter;
 };
 
+const securityConfig = require('../config/securityConfig');
+const { sanitizeEmailHeader, sanitizeCampaignHtml, sanitizeHttpUrl, escapeHtml } = require('./securityHelpers');
+
+const emailQuotaState = {
+  dayKey: '',
+  dailyCount: 0,
+  recipientWindow: new Map()
+};
+
+const enforceEmailQuotas = (recipientTo) => {
+  const today = new Date().toISOString().slice(0, 10);
+  if (emailQuotaState.dayKey !== today) {
+    emailQuotaState.dayKey = today;
+    emailQuotaState.dailyCount = 0;
+    emailQuotaState.recipientWindow.clear();
+  }
+  if (emailQuotaState.dailyCount >= securityConfig.email.dailyGlobalQuota) {
+    throw new Error('Global daily email sending quota reached. Please try again later.');
+  }
+  const cleanRecipient = sanitizeEmailHeader(recipientTo).toLowerCase();
+  const emailAddr = cleanRecipient.replace(/^.*<([^>]+)>$/, '$1').trim();
+  if (emailAddr) {
+    const now = Date.now();
+    const hourAgo = now - 60 * 60 * 1000;
+    const history = (emailQuotaState.recipientWindow.get(emailAddr) || []).filter((ts) => ts > hourAgo);
+    if (history.length >= securityConfig.email.perRecipientHourlyLimit) {
+      throw new Error('Hourly email limit reached for this recipient. Please wait before trying again.');
+    }
+    history.push(now);
+    emailQuotaState.recipientWindow.set(emailAddr, history);
+  }
+  emailQuotaState.dailyCount += 1;
+};
+
 // Initialize or get the transporter with automatic multi-provider failover
 const getTransporter = async () => {
   if (transporter) return transporter;
 
   transporter = {
-    sendMail: async (options) => {
+    sendMail: async (rawOptions) => {
+      const options = {
+        ...rawOptions,
+        from: rawOptions.from ? sanitizeEmailHeader(rawOptions.from) : rawOptions.from,
+        to: Array.isArray(rawOptions.to)
+          ? rawOptions.to.map((addr) => sanitizeEmailHeader(addr)).join(', ')
+          : sanitizeEmailHeader(rawOptions.to),
+        replyTo: rawOptions.replyTo ? sanitizeEmailHeader(rawOptions.replyTo) : undefined,
+        subject: sanitizeEmailHeader(rawOptions.subject)
+      };
+
+      const extractedEmail = String(options.to || '').replace(/^.*<([^>]+)>$/, '$1').trim();
+      if (!extractedEmail || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(extractedEmail)) {
+        throw new Error('Invalid email recipient address.');
+      }
+
+      enforceEmailQuotas(extractedEmail);
+
+      if (process.env.NODE_ENV === 'test' || process.env.DISABLE_OUTBOUND_EMAIL === 'true') {
+        return { messageId: `mock-${Date.now()}`, accepted: [extractedEmail] };
+      }
+
       let lastError = null;
 
-      // 1. Try Brevo HTTP API if configured
+      // 1. Primary on Render: Dedicated signed Vercel Mail Service (runs Nodemailer SMTP + fallback)
+      if (process.env.MAIL_RELAY_URL && process.env.MAIL_RELAY_SECRET) {
+        try {
+          return await sendViaMailRelay(options);
+        } catch (relayErr) {
+          console.warn('⚠️ [Email Service] Vercel Mail Relay failed, failing over to fallback platforms:', relayErr.message);
+          lastError = relayErr;
+        }
+      }
+
+      // 2. Fallback Platform #1: Brevo HTTP API
       if (process.env.BREVO_API_KEY) {
         try {
           return await sendViaBrevo(options);
@@ -174,7 +326,7 @@ const getTransporter = async () => {
         }
       }
 
-      // 2. Try Resend HTTP API if configured
+      // 3. Fallback Platform #2: Resend HTTP API
       if (process.env.RESEND_API_KEY) {
         try {
           return await sendViaResend(options);
@@ -184,7 +336,7 @@ const getTransporter = async () => {
         }
       }
 
-      // 3. Try Standard SMTP (Gmail / Old Business Mail)
+      // 4. Direct Nodemailer SMTP (when host permits outbound SMTP ports)
       const smtp = getSmtpTransporter();
       if (smtp) {
         try {
@@ -197,8 +349,14 @@ const getTransporter = async () => {
         }
       }
 
-      // 4. Fallback stub if in development and nothing worked
-      if (!process.env.SMTP_PASS && !process.env.BREVO_API_KEY && !process.env.RESEND_API_KEY) {
+      // 5. Dev-only stub if no provider configured (never silent stub in production)
+      const hasAnyProvider = Boolean(
+        (process.env.MAIL_RELAY_URL && process.env.MAIL_RELAY_SECRET) ||
+        process.env.SMTP_PASS ||
+        process.env.BREVO_API_KEY ||
+        process.env.RESEND_API_KEY
+      );
+      if (!hasAnyProvider && process.env.NODE_ENV !== 'production') {
         console.log('\n================== [EMAIL STUB] ==================');
         console.log(`To: ${Array.isArray(options.to) ? options.to.join(', ') : options.to}`);
         console.log(`Subject: ${options.subject}`);
@@ -218,16 +376,7 @@ const EMAIL_LOGO_URL =
   process.env.EMAIL_LOGO_URL ||
   'https://res.cloudinary.com/l5eruxi4/image/upload/w_200,f_auto,q_auto/v1792556054/friends_collections/logo.png';
 
-// HTML Entity Sanitizer to prevent Stored XSS & HTML Injection across email clients
-const escapeHtml = (str) => {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-};
+// HTML Entity Sanitizer imported from ./securityHelpers (reused across templates)
 
 // Return empty array because logo is served via HTTPS CDN, preventing 1.7MB file attachments on emails
 const getLogoAttachment = () => [];
@@ -1082,42 +1231,49 @@ exports.sendBackInStockAlertEmail = async ({ to, name, phone, product, variant }
 // Render Full Campaign HTML
 const renderCampaignHtml = (campaign, recipientName = '') => {
   const clientUrl = process.env.CLIENT_URL || 'https://friends-collection.vercel.app';
-  const ctaUrl = campaign.ctaUrl || `${clientUrl}/shop`;
+  const ctaUrl = sanitizeHttpUrl(campaign.ctaUrl, { allowRelative: true }) || `${clientUrl}/shop`;
+  const safeBannerImage = sanitizeHttpUrl(campaign.bannerImage, { allowRelative: true });
+  const safeTitle = escapeHtml(campaign.title || 'Festival Sale');
+  const safeBadgeText = escapeHtml(campaign.badgeText || '');
+  const safeHeadline = escapeHtml(campaign.headline || '');
+  const safeCouponCode = escapeHtml(campaign.couponCode || '');
+  const safeCtaText = escapeHtml(campaign.ctaText || '');
+  const safeBodyHtml = sanitizeCampaignHtml(campaign.bodyHtml || '');
 
-  const bannerHtml = campaign.bannerImage
+  const bannerHtml = safeBannerImage
     ? `
       <div style="margin: 0 0 24px; border-radius: 18px; overflow: hidden; border: 1px solid #EEDCD0; box-shadow: 0 4px 12px rgba(74, 14, 23, 0.08);">
-        <img src="${campaign.bannerImage}" alt="${campaign.title || 'Festival Sale'}" style="width: 100%; max-height: 280px; object-fit: cover; display: block;" />
+        <img src="${escapeHtml(safeBannerImage)}" alt="${safeTitle}" style="width: 100%; max-height: 280px; object-fit: cover; display: block;" />
       </div>
     `
     : '';
 
-  const badgeHtml = campaign.badgeText
+  const badgeHtml = safeBadgeText
     ? `
       <div style="text-align: center; margin-bottom: 14px;">
         <span style="background: linear-gradient(135deg, #FFF3CD 0%, #FFEBAA 100%); color: #856404; padding: 6px 18px; border-radius: 9999px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.18em; border: 1px solid #FFE082; display: inline-block;">
-          ✦ ${campaign.badgeText} ✦
+          ✦ ${safeBadgeText} ✦
         </span>
       </div>
     `
     : '';
 
-  const headlineHtml = campaign.headline
+  const headlineHtml = safeHeadline
     ? `
       <h2 style="font-family: Georgia, 'Playfair Display', serif; font-size: 24px; color: #4A0E17; margin: 0 0 16px; font-weight: 700; text-align: center; line-height: 1.3;">
-        ${campaign.headline}
+        ${safeHeadline}
       </h2>
     `
     : '';
 
-  const couponHtml = campaign.couponCode
+  const couponHtml = safeCouponCode
     ? `
       <div style="background: linear-gradient(180deg, #FDF9F5 0%, #F5EDE4 100%); border: 2px dashed #C88A65; border-radius: 16px; padding: 18px 24px; text-align: center; margin: 24px 0;">
         <span style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.2em; color: #8C5338; font-weight: 700; display: block; margin-bottom: 6px;">
           Exclusive Festival Coupon Code
         </span>
         <span style="font-family: 'Courier New', Courier, monospace; font-size: 28px; letter-spacing: 6px; color: #4A0E17; font-weight: 900; background: #FFFFFF; padding: 6px 18px; border-radius: 10px; border: 1px solid #D4AF37; display: inline-block;">
-          ${campaign.couponCode}
+          ${safeCouponCode}
         </span>
         <span style="font-size: 11px; color: #7A726E; display: block; margin-top: 8px;">
           Apply this code at checkout to claim your festive savings!
@@ -1126,11 +1282,11 @@ const renderCampaignHtml = (campaign, recipientName = '') => {
     `
     : '';
 
-  const ctaBtnHtml = campaign.ctaText
+  const ctaBtnHtml = safeCtaText
     ? `
       <div style="text-align: center; margin: 28px 0 16px;">
-        <a href="${ctaUrl}" class="cta-btn" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #4A0E17 0%, #681824 100%); color: #FFFFFF !important; text-decoration: none; padding: 15px 36px; font-size: 13px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; border-radius: 9999px; box-shadow: 0 8px 20px rgba(74, 14, 23, 0.3); border: 1px solid #D4AF37;">
-          ${campaign.ctaText} →
+        <a href="${escapeHtml(ctaUrl)}" class="cta-btn" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #4A0E17 0%, #681824 100%); color: #FFFFFF !important; text-decoration: none; padding: 15px 36px; font-size: 13px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; border-radius: 9999px; box-shadow: 0 8px 20px rgba(74, 14, 23, 0.3); border: 1px solid #D4AF37;">
+          ${safeCtaText} →
         </a>
       </div>
     `
@@ -1141,7 +1297,7 @@ const renderCampaignHtml = (campaign, recipientName = '') => {
     ${bannerHtml}
     ${headlineHtml}
     <div style="font-size: 14px; line-height: 1.7; color: #3E3835; margin: 0 0 20px;">
-      ${campaign.bodyHtml}
+      ${safeBodyHtml}
     </div>
     ${couponHtml}
     ${ctaBtnHtml}
@@ -1656,3 +1812,4 @@ exports.sendContactInquiryConfirmationToUserEmail = async ({ inquiry }) => {
 
 exports.renderCampaignHtml = renderCampaignHtml;
 exports.wrapInFriendsTheme = wrapInFriendsTheme;
+exports.sendViaMailRelay = sendViaMailRelay;

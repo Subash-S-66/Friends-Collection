@@ -1,9 +1,40 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
-const StockReservation = require('../models/StockReservation');
+const RiskProfile = require('../models/RiskProfile');
+const VerificationToken = require('../models/VerificationToken');
 const User = require('../models/User');
-const { deductOrderStockAtomically, rollbackStockDeduction, norm } = require('../utils/inventoryManager');
+const securityConfig = require('../config/securityConfig');
+const {
+  deductOrderStockAtomically,
+  rollbackStockDeduction,
+  restoreOrderItemsAtomically,
+  norm
+} = require('../utils/inventoryManager');
+const {
+  buildVerifiedOrderPricing,
+  validateCustomerPayload
+} = require('../utils/orderPricing');
+const {
+  assessOrderRisk,
+  computeOrderFingerprint,
+  recordRiskOutcome,
+  verifyTurnstileToken
+} = require('../utils/riskEngine');
+const {
+  normalizePhone,
+  normalizeEmail,
+  hashOtp,
+  verifyOtpHash,
+  escapeRegex,
+  parsePagination,
+  sanitizeHttpUrl,
+  maskPhone,
+  maskEmail
+} = require('../utils/securityHelpers');
+const { logAudit } = require('../utils/auditLogger');
+const { sendVerificationTokenEmail } = require('../utils/emailService');
 
 function getCourierTrackingUrl(courier, trackingNumber) {
   if (!trackingNumber) return '';
@@ -12,16 +43,19 @@ function getCourierTrackingUrl(courier, trackingNumber) {
   if (c.includes('delhivery')) return `https://www.delhivery.com/track/package/${num}`;
   if (c.includes('dtdc')) return `https://www.dtdc.in/tracking/shipment-tracking.asp?trCode=${num}`;
   if (c.includes('blue dart') || c.includes('bluedart')) return `https://www.bluedart.com/tracking?trackFor=0&trackNo=${num}`;
-  if (c.includes('speed post') || c.includes('india post')) return `https://www.indiapost.gov.in/_layouts/15/dop.portal.tracking/trackconsignment.aspx`;
-  if (c.includes('professional')) return `https://www.tpcindia.com/track.aspx`;
+  if (c.includes('speed post') || c.includes('india post')) return 'https://www.indiapost.gov.in/_layouts/15/dop.portal.tracking/trackconsignment.aspx';
+  if (c.includes('professional')) return 'https://www.tpcindia.com/track.aspx';
   if (c.includes('st courier')) return `https://stcourier.com/track/shipment/${num}`;
   return '';
 }
 
-// Helper to get live database available stock for product or variant
+/**
+ * Helper to get live database available stock for product or variant.
+ */
 async function getEffectiveAvailableStock(productId, size = '', color = '') {
+  if (!productId || !mongoose.isValidObjectId(productId)) return 0;
   const product = await Product.findById(productId);
-  if (!product) return 0;
+  if (!product || product.isActive === false) return 0;
 
   const targetSize = norm(size);
   const targetColor = norm(color);
@@ -29,9 +63,9 @@ async function getEffectiveAvailableStock(productId, size = '', color = '') {
   let baseStock = Number(product.stock) || 0;
   if (product.variants && product.variants.length > 0) {
     const v = product.variants.find(
-      (v) =>
-        (!targetSize || !v.size || norm(v.size) === targetSize || targetSize.startsWith(norm(v.size))) &&
-        (!targetColor || !v.color || norm(v.color) === targetColor)
+      (variant) =>
+        (!targetSize || !variant.size || norm(variant.size) === targetSize || targetSize.startsWith(norm(variant.size))) &&
+        (!targetColor || !variant.color || norm(variant.color) === targetColor)
     );
     if (v) baseStock = Number(v.stock) || 0;
   }
@@ -39,55 +73,151 @@ async function getEffectiveAvailableStock(productId, size = '', color = '') {
   return Math.max(0, baseStock);
 }
 
-// @desc    Reserve stock endpoint (graceful no-op to prevent locking other shoppers)
-// @route   POST /api/orders/reserve
+/**
+ * Syncs customer delivery address cleanly to authenticated user's profile when saveAddress is checked.
+ */
+async function syncCustomerAddressToProfile(userId, customer) {
+  try {
+    const user = await User.findById(userId);
+    if (!user) return;
+    if (!user.phone && customer.phone) user.phone = customer.phone;
+    if (customer.secondaryPhone) user.secondaryPhone = customer.secondaryPhone;
+    if (customer.gstNumber) user.gstNumber = customer.gstNumber;
+
+    const cleanStreet = customer.address.street.trim();
+    const cleanPincode = customer.address.pincode.trim();
+    const cleanCity = customer.address.city.trim();
+    const cleanState = customer.address.state.trim();
+
+    const existingIdx = user.savedAddresses.findIndex(
+      (a) => a.street?.toLowerCase() === cleanStreet.toLowerCase() && a.pincode === cleanPincode
+    );
+
+    if (existingIdx >= 0) {
+      user.savedAddresses[existingIdx].city = cleanCity;
+      user.savedAddresses[existingIdx].state = cleanState;
+      user.savedAddresses[existingIdx].phone = customer.phone;
+      user.savedAddresses[existingIdx].secondaryPhone = customer.secondaryPhone || '';
+      user.savedAddresses[existingIdx].gstNumber = customer.gstNumber || '';
+    } else {
+      user.savedAddresses.push({
+        label: 'Home',
+        street: cleanStreet,
+        city: cleanCity,
+        state: cleanState,
+        pincode: cleanPincode,
+        phone: customer.phone,
+        secondaryPhone: customer.secondaryPhone || '',
+        gstNumber: customer.gstNumber || '',
+        isDefault: user.savedAddresses.length === 0
+      });
+    }
+    await user.save();
+  } catch (err) {
+    console.warn('Could not sync profile address:', err.message);
+  }
+}
+
+// Reservation endpoints kept as safe backward-compatible handlers
 exports.reserveCheckoutStock = async (req, res, next) => {
   try {
-    res.json({
-      success: true,
-      holdMinutes: 10,
-      remainingSeconds: 600
-    });
+    res.json({ success: true, message: 'Checkout started' });
   } catch (error) {
     next(error);
   }
 };
 
-// @desc    Release stock hold
-// @route   POST /api/orders/release-hold
 exports.releaseCheckoutStock = async (req, res, next) => {
   try {
-    const { sessionId } = req.body;
-    if (sessionId) {
-      await StockReservation.deleteMany({ sessionId }).catch(() => {});
-    }
-    res.json({ success: true, message: 'Stock hold released' });
+    res.json({ success: true, message: 'Hold check completed' });
   } catch (error) {
     next(error);
   }
 };
 
-// @desc    Check reservation status
-// @route   GET /api/orders/reservation/:sessionId
 exports.getReservationStatus = async (req, res, next) => {
   try {
-    res.json({
-      active: true,
-      remainingSeconds: 600
+    res.json({ active: false, remainingSeconds: 0 });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Send COD Verification OTP for risk-challenged guest/COD orders
+// @route   POST /api/orders/cod-otp
+exports.requestCodVerificationOtp = async (req, res, next) => {
+  try {
+    const phoneNorm = normalizePhone(req.body?.phone);
+    if (!phoneNorm.valid) {
+      return res.status(400).json({ message: phoneNorm.error });
+    }
+    const emailNorm = normalizeEmail(req.body?.email);
+    if (!emailNorm.valid) {
+      return res.status(400).json({ message: emailNorm.error });
+    }
+
+    const challengeKey = `cod:${phoneNorm.phone10}`;
+    const cooldownMs = securityConfig.otp.resendCooldownSeconds * 1000;
+    const recent = await VerificationToken.findOne({
+      email: challengeKey,
+      type: 'cod-verify',
+      used: false,
+      expiresAt: { $gt: new Date() }
+    }).sort({ createdAt: -1 });
+
+    if (recent && recent.lastSentAt) {
+      const elapsed = Date.now() - new Date(recent.lastSentAt).getTime();
+      if (elapsed < cooldownMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+        res.set('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+          message: `Please wait ${retryAfterSeconds} seconds before requesting another COD verification code.`,
+          retryAfterSeconds
+        });
+      }
+    }
+
+    const rawOtp = crypto.randomInt(100000, 1000000).toString();
+    const expiresAt = new Date(Date.now() + securityConfig.otp.ttlMinutes * 60 * 1000);
+
+    await VerificationToken.deleteMany({ email: challengeKey, type: 'cod-verify' });
+    await VerificationToken.create({
+      email: challengeKey,
+      token: hashOtp(rawOtp, 'cod-verify'),
+      type: 'cod-verify',
+      maxAttempts: securityConfig.otp.maxVerifyAttempts,
+      lastSentAt: new Date(),
+      metadata: {
+        phone: phoneNorm.phone10,
+        email: emailNorm.email
+      },
+      expiresAt
+    });
+
+    await sendVerificationTokenEmail({
+      to: emailNorm.email,
+      token: rawOtp,
+      name: String(req.body?.name || 'Customer').trim().slice(0, 60)
+    });
+
+    return res.json({
+      success: true,
+      message: `A 6-digit COD email verification code has been sent to ${emailNorm.email}.`
     });
   } catch (error) {
     next(error);
   }
 };
 
-// @desc    Place order (guest or logged-in)
+// @desc    Place new Cash on Delivery order (Hardened with risk scoring, idempotency, OTP & duplicate protection)
 // @route   POST /api/orders
 exports.placeOrder = async (req, res, next) => {
   let deductionResult = null;
   try {
-    const { items, customer, shippingCharge = 0, sessionId } = req.body;
+    const { items, customer: rawCustomer, sessionId, captchaToken, codOtp } = req.body;
+    const rawIdempotencyKey = (req.body.idempotencyKey || req.headers['x-idempotency-key'] || '').toString().trim();
 
-    // 0. Security Guard: Verify Request Origin & Referer (blocks automated bots / rogue third-party POSTs)
+    // 0. Guard untrusted cross-origin browser requests when Origin/Referer header is supplied
     const clientUrlClean = process.env.CLIENT_URL ? process.env.CLIENT_URL.replace(/\/$/, '').toLowerCase() : null;
     const origin = (req.headers.origin || req.headers.referer || '').toLowerCase();
     const isLocal = origin.includes('localhost') || origin.includes('127.0.0.1');
@@ -97,13 +227,13 @@ exports.placeOrder = async (req, res, next) => {
       origin.includes('friends-collection.vercel.app');
 
     if (origin && !isTrustedOrigin) {
+      await logAudit({ req, action: 'ORDER_BLOCKED_ORIGIN', targetType: 'order', status: 'blocked' });
       return res.status(403).json({
         message: 'Order creation rejected: unauthorized request source.'
       });
     }
 
-    // 0.1 Strict Security Enforcement: This endpoint ONLY processes Cash on Delivery (COD) orders.
-    // Online payments (Razorpay) MUST go through /api/payment/create-order and /api/payment/verify with cryptographic HMAC verification.
+    // 1. Strict COD payment method check
     const requestedPaymentMethod = (req.body.paymentMethod || 'cod').toString().toLowerCase().trim();
     if (requestedPaymentMethod !== 'cod') {
       return res.status(400).json({
@@ -111,207 +241,190 @@ exports.placeOrder = async (req, res, next) => {
       });
     }
 
-    if (!items || items.length === 0) {
-      return res.status(400).json({ message: 'No items in order' });
-    }
-    if (!customer || !customer.name || !customer.phone || !customer.email) {
-      return res.status(400).json({ message: 'Customer name, mobile number, and email address are required' });
-    }
-    if (!customer.address || !customer.address.street || !customer.address.city || !customer.address.state || !customer.address.pincode) {
-      return res.status(400).json({ message: 'Complete delivery address is required' });
-    }
-
-    // Validate primary phone number format (strictly 10-digit Indian mobile)
-    const phoneRegex = /^[6-9]\d{9}$/;
-    const cleanPhone = (customer.phone || '').toString().replace(/\D/g, '');
-    if (!phoneRegex.test(cleanPhone)) {
-      return res.status(400).json({ message: 'Please enter a valid 10-digit Indian mobile number' });
-    }
-    customer.phone = cleanPhone;
-
-    // Validate email address format
-    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    const cleanEmail = (customer.email || '').toString().trim().toLowerCase();
-    if (!emailRegex.test(cleanEmail)) {
-      return res.status(400).json({ message: 'Please enter a valid email address for order confirmation & tax invoice' });
-    }
-    customer.email = cleanEmail;
-
-    // 1. Identity & Session Verification: If user token is provided, verify account status
-    if (req.user) {
-      if (req.user.isVerified === false && req.user.role !== 'admin') {
-        return res.status(403).json({
-          message: 'Please verify your email or phone number before placing orders.'
-        });
+    // 2. Idempotency key deduplication (prevents double clicks or retry races)
+    if (rawIdempotencyKey) {
+      if (rawIdempotencyKey.length < 8 || rawIdempotencyKey.length > 128) {
+        return res.status(400).json({ message: 'Invalid idempotency key format.' });
+      }
+      const existingByKey = await Order.findOne({ idempotencyKey: rawIdempotencyKey }).lean();
+      if (existingByKey) {
+        const cleanExisting = { ...existingByKey };
+        delete cleanExisting.securityAudit;
+        return res.status(200).json(cleanExisting);
       }
     }
 
-    if (customer.secondaryPhone && customer.secondaryPhone.trim()) {
-      const cleanSecPhone = customer.secondaryPhone.toString().replace(/\D/g, '');
-      if (!phoneRegex.test(cleanSecPhone)) {
-        return res.status(400).json({ message: 'Secondary phone number must be a valid 10-digit Indian mobile number' });
-      }
-      if (cleanSecPhone === cleanPhone) {
-        return res.status(400).json({ message: 'Alternate phone number must be different from primary phone number' });
-      }
-      customer.secondaryPhone = cleanSecPhone;
-    } else {
-      customer.secondaryPhone = '';
+    // 3. Validate & normalize customer mobile, email, PIN code, and delivery address
+    const custValidation = validateCustomerPayload(rawCustomer);
+    if (!custValidation.ok) {
+      return res.status(custValidation.status).json({ message: custValidation.message });
     }
+    const { customer, phoneInfo, addressInfo } = custValidation;
 
-    // Optional Customer GST Number (uppercase & trimmed)
-    customer.gstNumber = (customer.gstNumber || '').toString().trim().toUpperCase();
-
-    // Fetch store shipping threshold and GST percentage from settings (Authoritative - unhackable)
-    const Settings = require('../models/Settings');
-    let freeShippingThreshold = 999;
-    let standardShippingFee = 79;
-    let gstRate = 5;
-    try {
-      const shipSetting = await Settings.findOne({ key: 'shippingCharge' }).lean();
-      if (shipSetting?.value) {
-        if (shipSetting.value.freeAbove !== undefined) {
-          freeShippingThreshold = Number(shipSetting.value.freeAbove);
-        }
-        if (shipSetting.value.amount !== undefined) {
-          standardShippingFee = Number(shipSetting.value.amount);
-        }
-      } else {
-        const thresholdSetting = await Settings.findOne({ key: 'freeShippingThreshold' }).lean();
-        if (thresholdSetting?.value !== undefined) {
-          freeShippingThreshold = Number(thresholdSetting.value);
-        }
-        const feeSetting = await Settings.findOne({ key: 'shippingFee' }).lean();
-        if (feeSetting?.value !== undefined) {
-          standardShippingFee = Number(feeSetting.value);
-        }
-      }
-
-      const invSettings = await Settings.findOne({ key: 'invoiceSettings' }).lean();
-      if (invSettings && invSettings.value && invSettings.value.gstPercentage !== undefined) {
-        gstRate = Number(invSettings.value.gstPercentage) || 0;
-      }
-    } catch (gErr) {
-      console.warn('Could not read store settings for order:', gErr);
-    }
-
-    // Build order items and calculate total
-    let totalAmount = 0;
-    const orderItems = [];
-
-    for (const item of items) {
-      const product = await Product.findById(item.product);
-      if (!product) {
-        return res.status(400).json({ message: `Product not found: ${item.title || item.product}` });
-      }
-
-      // Check if Cash on Delivery is supported by this product
-      if (product.acceptCashOnDelivery === false) {
-        return res.status(400).json({
-          message: `Cash on Delivery is not available for "${product.title}". Please choose an online payment method or remove this item.`
-        });
-      }
-
-      // Check live database stock
-      const available = await getEffectiveAvailableStock(item.product, item.size, item.color);
-      if (available < item.quantity) {
-        return res.status(400).json({
-          message: `"${product.title}" ${item.size ? `(${item.size})` : ''} is out of stock. Please check your shopping bag.`,
-          isOutOfStock: true,
-          available
-        });
-      }
-
-      const price = product.salePrice || product.price;
-      const itemTotal = price * item.quantity;
-      totalAmount += itemTotal;
-
-      // Determine product-level or global GST rate
-      const hasSpecificGst = product.gstRate !== null && product.gstRate !== undefined && product.gstRate !== '' && !isNaN(Number(product.gstRate));
-      const itemGstRate = hasSpecificGst ? Number(product.gstRate) : gstRate;
-      const itemTaxable = itemGstRate > 0 ? (itemTotal / (1 + itemGstRate / 100)) : itemTotal;
-      const itemGstAmount = itemGstRate > 0 ? Math.round((itemTotal - itemTaxable) * 100) / 100 : 0;
-
-      // Resolve variant or color specific image
-      const targetSize = norm(item.size);
-      const targetColor = norm(item.color);
-      let resolvedItemImage = '';
-      if (product.variants && product.variants.length > 0) {
-        let match = product.variants.find(v => {
-          const vSize = norm(v.size);
-          const vColor = norm(v.color);
-          return (
-            (!targetSize || !vSize || vSize === targetSize || targetSize.startsWith(vSize)) &&
-            (!targetColor || !vColor || vColor === targetColor)
-          );
-        });
-        if (!match && targetSize) {
-          match = product.variants.find(v => {
-            const vSize = norm(v.size);
-            return vSize && (vSize === targetSize || targetSize.startsWith(vSize));
-          });
-        }
-        if (!match && targetColor) {
-          match = product.variants.find(v => norm(v.color) === targetColor);
-        }
-        if (match && match.image) {
-          resolvedItemImage = match.image;
-        }
-      }
-      if (!resolvedItemImage && targetColor && product.colorImages && product.colorImages.length > 0) {
-        const colorMatch = product.colorImages.find(ci => norm(ci.color) === targetColor);
-        if (colorMatch && colorMatch.image) {
-          resolvedItemImage = colorMatch.image;
-        }
-      }
-      if (!resolvedItemImage) {
-        resolvedItemImage = item.image || (product.images && product.images[0]) || '';
-      }
-
-      orderItems.push({
-        product: product._id,
-        title: product.title,
-        price,
-        size: item.size || '',
-        color: item.color || '',
-        quantity: item.quantity,
-        image: resolvedItemImage,
-        gstRate: itemGstRate,
-        gstAmount: itemGstAmount,
-        isSpecificGst: hasSpecificGst
+    if (req.user && req.user.isVerified === false && req.user.role !== 'admin') {
+      return res.status(403).json({
+        message: 'Please verify your email address before placing orders.'
       });
     }
 
-    // Cash on Delivery (COD) Anti-Abuse Protections:
-    // Rule A: Maximum COD Order Amount Limit (₹10,000 max for unverified cash orders)
-    const MAX_COD_AMOUNT = 10000;
-    if (totalAmount > MAX_COD_AMOUNT) {
-      return res.status(400).json({
-        message: `Cash on Delivery is limited to orders up to ₹${MAX_COD_AMOUNT.toLocaleString('en-IN')} for order security. Please choose an online payment method (Cards / UPI / Netbanking) for higher value orders.`
+    // 4. Authoritative server-side pricing, active product, COD item eligibility, qty & stock checks
+    const pricing = await buildVerifiedOrderPricing({
+      items,
+      sessionId,
+      getEffectiveAvailableStock,
+      requireCodEligible: true
+    });
+    if (!pricing.ok) {
+      return res.status(pricing.status).json({
+        message: pricing.message,
+        ...(pricing.isOutOfStock ? { isOutOfStock: true, available: pricing.available } : {})
       });
     }
 
-    // Rule B: Active Unfulfilled COD Orders Limit (max 3 pending COD orders to block spam/bot attacks)
-    const activeCodCount = await Order.countDocuments({
-      $or: [
-        { 'customer.phone': cleanPhone },
-        { 'customer.email': cleanEmail },
-        ...(req.user?._id ? [{ user: req.user._id }] : [])
-      ],
+    const {
+      orderItems,
+      totalAmount,
+      shippingCharge,
+      gstRate: effectiveOrderGstRate,
+      gstAmount: totalGstAmount,
+      totalQuantity,
+      codEligibleAllItems
+    } = pricing;
+
+    // 5. Duplicate identical order check within configurable window
+    const orderFingerprint = computeOrderFingerprint({
+      items: orderItems,
+      phone10: phoneInfo.phone10,
+      pincode: addressInfo.pincode,
+      street: customer.address.street,
+      paymentMethod: 'cod'
+    });
+    const dupWindowStart = new Date(Date.now() - securityConfig.checkout.duplicateOrderWindowMinutes * 60 * 1000);
+    const recentIdenticalOrder = await Order.findOne({
+      'securityAudit.orderFingerprint': orderFingerprint,
+      createdAt: { $gte: dupWindowStart },
+      status: { $ne: 'cancelled' }
+    }).lean();
+
+    if (recentIdenticalOrder) {
+      return res.status(409).json({
+        duplicatePrevented: true,
+        orderId: recentIdenticalOrder.orderId,
+        message: `An identical order (${recentIdenticalOrder.orderId}) was already placed moments ago. Please check your Order Tracking page instead of submitting twice.`
+      });
+    }
+
+    // 6. Multi-signal Guest Checkout & COD Risk Assessment
+    const risk = await assessOrderRisk({
+      phone10: phoneInfo.phone10,
+      email: customer.email,
+      addressFingerprint: addressInfo.fingerprint,
+      pincode: addressInfo.pincode,
+      totalAmount,
+      totalQuantity,
       paymentMethod: 'cod',
-      status: { $in: ['order_received', 'confirmed', 'processing', 'dispatched'] },
-      paymentStatus: { $ne: 'paid' }
+      user: req.user,
+      codEligibleAllItems
     });
 
-    if (activeCodCount >= 3) {
-      return res.status(429).json({
-        message: 'You currently have 3 active Cash on Delivery orders awaiting fulfillment. To prevent fraudulent order spamming, please wait for existing deliveries or complete payment online.'
+    if (risk.blocked) {
+      await recordRiskOutcome({
+        phone10: phoneInfo.phone10,
+        email: customer.email,
+        addressFingerprint: addressInfo.fingerprint,
+        userId: req.user?._id,
+        outcome: 'failed_attempt'
+      });
+      await logAudit({
+        req,
+        action: 'COD_ORDER_BLOCKED_RISK',
+        targetType: 'order',
+        status: 'blocked',
+        details: { phone: maskPhone(phoneInfo.phone10), score: risk.score, reasons: risk.reasons }
+      });
+      return res.status(403).json({ message: risk.blockReason });
+    }
+
+    if (!risk.codAllowed) {
+      await logAudit({
+        req,
+        action: 'COD_REJECTED_POLICY',
+        targetType: 'order',
+        status: 'blocked',
+        details: { phone: maskPhone(phoneInfo.phone10), score: risk.score, reasons: risk.reasons }
+      });
+      return res.status(400).json({
+        codRejected: true,
+        message: risk.codBlockReason
       });
     }
 
-    // Atomically deduct inventory with optimistic concurrency control (OCC).
-    // Eliminates race conditions so 2 shoppers cannot purchase the final stock concurrently (Amazon & Flipkart style).
-    deductionResult = await deductOrderStockAtomically(items);
+    // 7. Conditional Cloudflare Turnstile CAPTCHA check on suspicious/high-risk attempts
+    if (risk.requiresCaptcha) {
+      const captchaCheck = await verifyTurnstileToken(captchaToken, req.ip);
+      if (!captchaCheck.ok) {
+        return res.status(403).json({
+          requiresCaptcha: true,
+          siteKey: securityConfig.captcha.siteKey,
+          message: captchaCheck.reason || 'Please complete the security CAPTCHA check before placing this order.'
+        });
+      }
+    }
+
+    // 8. Conditional COD OTP Verification when risk score warrants it or guest OTP setting is enabled
+    let codOtpVerified = false;
+    if (risk.requiresCodOtp) {
+      if (!codOtp) {
+        return res.status(403).json({
+          requiresCodOtp: true,
+          message: 'Please verify your 6-digit COD confirmation code to place this Cash on Delivery order.'
+        });
+      }
+      const challengeKey = `cod:${phoneInfo.phone10}`;
+      const otpRecord = await VerificationToken.findOne({
+        email: challengeKey,
+        type: 'cod-verify',
+        used: false,
+        expiresAt: { $gt: new Date() }
+      }).sort({ createdAt: -1 });
+
+      if (!otpRecord) {
+        return res.status(400).json({
+          requiresCodOtp: true,
+          message: 'COD verification code expired or not found. Please request a fresh code.'
+        });
+      }
+      const maxAtt = otpRecord.maxAttempts || securityConfig.otp.maxVerifyAttempts;
+      if ((otpRecord.attempts || 0) >= maxAtt) {
+        otpRecord.used = true;
+        await otpRecord.save();
+        return res.status(400).json({
+          requiresCodOtp: true,
+          message: 'Too many invalid COD OTP attempts. Please request a new code.'
+        });
+      }
+      if (!verifyOtpHash(codOtp, otpRecord.token, 'cod-verify')) {
+        otpRecord.attempts = (otpRecord.attempts || 0) + 1;
+        if (otpRecord.attempts >= maxAtt) otpRecord.used = true;
+        await otpRecord.save();
+        await recordRiskOutcome({
+          phone10: phoneInfo.phone10,
+          email: customer.email,
+          addressFingerprint: addressInfo.fingerprint,
+          outcome: 'failed_attempt'
+        });
+        return res.status(400).json({
+          requiresCodOtp: true,
+          message: `Invalid COD verification code. ${Math.max(0, maxAtt - otpRecord.attempts)} attempt(s) remaining.`
+        });
+      }
+      otpRecord.used = true;
+      await otpRecord.save();
+      codOtpVerified = true;
+    }
+
+    // 9. Atomically deduct inventory (OCC)
+    deductionResult = await deductOrderStockAtomically(orderItems);
     if (!deductionResult.success) {
       return res.status(409).json({
         message: deductionResult.error,
@@ -320,179 +433,136 @@ exports.placeOrder = async (req, res, next) => {
       });
     }
 
-    // Attempt to link to user account if logged in or by matching phone/email
     let orderUserId = req.user ? req.user._id : null;
     if (!orderUserId) {
-      try {
-        const cleanPhone = customer.phone ? customer.phone.replace(/\s/g, '').replace(/^\+91/, '') : '';
-        const cleanEmail = customer.email ? customer.email.toLowerCase().trim() : '';
-        if (cleanPhone || cleanEmail) {
-          const matchUser = await User.findOne({
-            $or: [
-              ...(cleanPhone ? [{ phone: cleanPhone }, { phone: `+91${cleanPhone}` }] : []),
-              ...(cleanEmail ? [{ email: cleanEmail }] : [])
-            ]
-          });
-          if (matchUser) orderUserId = matchUser._id;
-        }
-      } catch (linkErr) {
-        console.error('Error linking user on order create:', linkErr);
-      }
+      const matchUser = await User.findOne({
+        $or: [
+          { phone: phoneInfo.phone10 },
+          { phone: phoneInfo.e164 },
+          { email: customer.email }
+        ]
+      }).select('_id').lean();
+      if (matchUser) orderUserId = matchUser._id;
     }
 
     let order;
     try {
-      const totalGstAmount = Math.round(orderItems.reduce((sum, it) => sum + (it.gstAmount || 0), 0) * 100) / 100;
-      const effectiveOrderGstRate = (totalAmount - totalGstAmount) > 0
-        ? Math.round((totalGstAmount / (totalAmount - totalGstAmount)) * 10000) / 100
-        : gstRate;
-
-      // Authoritative shipping charge calculation (cannot be tampered with by client)
-      const authoritativeShippingCharge = totalAmount >= freeShippingThreshold ? 0 : standardShippingFee;
-
       order = await Order.create({
         items: orderItems,
         customer,
         user: orderUserId,
         totalAmount,
-        shippingCharge: authoritativeShippingCharge,
+        shippingCharge,
         gstRate: effectiveOrderGstRate,
         gstAmount: totalGstAmount,
         status: 'order_received',
-        paymentStatus: 'payment_pending',
+        paymentStatus: 'payment_pending', // Never mark COD paid before collection
         paymentMethod: 'cod',
         paymentNotes: (req.body.paymentNotes || '').toString().slice(0, 500),
+        ...(rawIdempotencyKey ? { idempotencyKey: rawIdempotencyKey } : {}),
+        codVerification: {
+          otpVerified: codOtpVerified,
+          manualReviewRequired: risk.requiresManualReview,
+          codConfirmed: !risk.requiresManualReview,
+          deliveryOutcome: 'none'
+        },
         tracking: {
           statusHistory: [{
             status: 'order_received',
-            message: 'Order placed successfully (Cash on Delivery).',
+            message: risk.requiresManualReview
+              ? 'Order placed (Cash on Delivery) — pending boutique phone confirmation.'
+              : 'Order placed successfully (Cash on Delivery).',
             location: 'Boutique Showroom',
             timestamp: new Date()
           }]
         },
         securityAudit: {
-          ipAddress: (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip || '').toString().slice(0, 50),
-          userAgent: (req.headers['user-agent'] || '').slice(0, 250)
+          ipAddress: String(req.ip || req.socket?.remoteAddress || '').slice(0, 64),
+          userAgent: String(req.headers['user-agent'] || '').slice(0, 250),
+          riskScore: risk.score,
+          riskReasons: risk.reasons,
+          addressFingerprint: addressInfo.fingerprint,
+          orderFingerprint
         }
       });
     } catch (createErr) {
       await rollbackStockDeduction(deductionResult.deductedItems).catch(() => {});
+      // Handle rare concurrent race on identical idempotencyKey cleanly
+      if (createErr.code === 11000 && rawIdempotencyKey) {
+        const dup = await Order.findOne({ idempotencyKey: rawIdempotencyKey }).lean();
+        if (dup) {
+          delete dup.securityAudit;
+          return res.status(200).json(dup);
+        }
+      }
       throw createErr;
     }
 
-    // Auto-save address to user profile if user is logged in and opted to save
+    await recordRiskOutcome({
+      phone10: phoneInfo.phone10,
+      email: customer.email,
+      addressFingerprint: addressInfo.fingerprint,
+      userId: orderUserId,
+      outcome: 'cod_placed'
+    });
+
     if (req.user && req.body.saveAddress) {
-      try {
-        const User = require('../models/User');
-        const user = await User.findById(req.user._id);
-        if (user) {
-          if (!user.phone && customer.phone) user.phone = customer.phone;
-          if (customer.secondaryPhone) user.secondaryPhone = customer.secondaryPhone;
-          if (customer.gstNumber) user.gstNumber = customer.gstNumber;
-
-          const cleanStreet = customer.address.street.trim();
-          const cleanPincode = customer.address.pincode.trim();
-          const cleanCity = customer.address.city.trim();
-          const cleanState = customer.address.state.trim();
-
-          if (!Array.isArray(user.savedAddresses)) user.savedAddresses = [];
-          const existingIdx = user.savedAddresses.findIndex(
-            (a) => a.street?.toLowerCase() === cleanStreet.toLowerCase() && a.pincode === cleanPincode
-          );
-
-          if (existingIdx >= 0) {
-            user.savedAddresses[existingIdx].city = cleanCity;
-            user.savedAddresses[existingIdx].state = cleanState;
-            user.savedAddresses[existingIdx].phone = customer.phone;
-            user.savedAddresses[existingIdx].secondaryPhone = customer.secondaryPhone || '';
-            user.savedAddresses[existingIdx].gstNumber = customer.gstNumber || '';
-            user.savedAddresses[existingIdx].isDefault = true;
-            user.savedAddresses.forEach((a, i) => {
-              if (i !== existingIdx) a.isDefault = false;
-            });
-          } else {
-            user.savedAddresses.forEach((a) => {
-              a.isDefault = false;
-            });
-            user.savedAddresses.unshift({
-              label: 'Delivery Address',
-              street: cleanStreet,
-              city: cleanCity,
-              state: cleanState,
-              pincode: cleanPincode,
-              phone: customer.phone,
-              secondaryPhone: customer.secondaryPhone || '',
-              gstNumber: customer.gstNumber || '',
-              isDefault: true
-            });
-          }
-          await user.save();
-        }
-      } catch (saveErr) {
-        console.error('Failed to auto-save address to user profile:', saveErr);
-      }
+      await syncCustomerAddressToProfile(req.user._id, customer);
     }
 
-    // Immediately clear cart in database for the user so items never resurrect
-    if (orderUserId) {
-      await User.findByIdAndUpdate(orderUserId, { $set: { cart: [] } }).catch(() => {});
+    // Immediately wipe user's cart
+    const cartUserId = order.user || (req.user ? req.user._id : null);
+    if (cartUserId) {
+      await User.findByIdAndUpdate(cartUserId, { $set: { cart: [] } }).catch(() => {});
     }
-    if (req.user?._id && req.user._id.toString() !== orderUserId?.toString()) {
+    if (req.user?._id && req.user._id.toString() !== cartUserId?.toString()) {
       await User.findByIdAndUpdate(req.user._id, { $set: { cart: [] } }).catch(() => {});
     }
 
-    // Mark any active reservation for this session as completed (hold is cleared)
-    if (sessionId) {
-      await StockReservation.updateMany(
-        { sessionId, status: 'active' },
-        { status: 'completed' }
-      );
-    }
-    // Note: Order confirmation email will be dispatched once admin reviews & confirms the order in Admin Panel.
-    res.status(201).json(order);
+    const orderResponse = order.toObject();
+    delete orderResponse.securityAudit;
+    res.status(201).json(orderResponse);
   } catch (error) {
-    if (deductionResult?.success && deductionResult?.deductedItems) {
-      await rollbackStockDeduction(deductionResult.deductedItems).catch(() => {});
-    }
     next(error);
   }
 };
 
-// @desc    Get user orders (by user ID, phone, or email)
+// @desc    Get user's orders
 // @route   GET /api/orders/my
 exports.getMyOrders = async (req, res, next) => {
   try {
-    const userPhone = req.user.phone ? req.user.phone.replace(/\s/g, '').replace(/^\+91/, '') : '';
-    const userEmail = req.user.email ? req.user.email.toLowerCase().trim() : '';
+    const cleanEmail = (req.user.email || '').toLowerCase().trim();
+    const cleanPhone = (req.user.phone || '').replace(/\D/g, '').slice(-10);
 
-    const query = {
-      $or: [{ user: req.user._id }]
-    };
-
-    if (userPhone) {
-      query.$or.push({ 'customer.phone': userPhone });
-      query.$or.push({ 'customer.phone': `+91${userPhone}` });
-      query.$or.push({ 'customer.phone': `+91 ${userPhone}` });
-    }
-    if (userEmail) {
-      query.$or.push({ 'customer.email': userEmail });
+    const orConditions = [{ user: req.user._id }];
+    if (cleanEmail) orConditions.push({ 'customer.email': cleanEmail });
+    if (cleanPhone && cleanPhone.length === 10) {
+      orConditions.push({
+        'customer.phone': {
+          $in: [cleanPhone, `+91${cleanPhone}`, `+91 ${cleanPhone}`, `91${cleanPhone}`, `0${cleanPhone}`]
+        }
+      });
     }
 
-    const orders = await Order.find(query).sort({ createdAt: -1 }).lean();
+    const orders = await Order.find({ $or: orConditions })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
 
-    // Auto-link any matching orders that were unlinked in a single atomic batch
-    const unlinkedOrderIds = orders.filter((o) => !o.user).map((o) => o._id);
-    if (unlinkedOrderIds.length > 0) {
-      Order.updateMany({ _id: { $in: unlinkedOrderIds } }, { $set: { user: req.user._id } }).catch(() => {});
-    }
+    const sanitized = orders.map((o) => {
+      const copy = { ...o };
+      delete copy.securityAudit;
+      if (copy.paymentDetails) delete copy.paymentDetails.razorpaySignature;
+      return copy;
+    });
 
-    res.json(orders);
+    res.json(sanitized);
   } catch (error) {
     next(error);
   }
 };
 
-// @desc    Track order by orderId and optional phone
+// @desc    Track order by orderId or Razorpay Order ID (with PII protection)
 // @route   GET /api/orders/track/:orderId
 exports.trackOrder = async (req, res, next) => {
   try {
@@ -512,7 +582,6 @@ exports.trackOrder = async (req, res, next) => {
     }
 
     const order = await Order.findOne(lookupQuery).lean();
-
     if (!order) {
       return res.status(404).json({ message: 'Order not found. Please verify your Order ID.' });
     }
@@ -522,10 +591,10 @@ exports.trackOrder = async (req, res, next) => {
     let isPhoneMatched = false;
 
     if (phone) {
-      const cleanInputPhone = phone.replace(/\s/g, '').replace(/^\+91/, '');
-      const orderPhone = (order.customer?.phone || '').replace(/\s/g, '').replace(/^\+91/, '');
-      const orderSecPhone = (order.customer?.secondaryPhone || '').replace(/\s/g, '').replace(/^\+91/, '');
-      if (cleanInputPhone && (cleanInputPhone === orderPhone || cleanInputPhone === orderSecPhone)) {
+      const cleanInputPhone = String(phone).replace(/\D/g, '').slice(-10);
+      const orderPhone = (order.customer?.phone || '').replace(/\D/g, '').slice(-10);
+      const orderSecPhone = (order.customer?.secondaryPhone || '').replace(/\D/g, '').slice(-10);
+      if (cleanInputPhone && cleanInputPhone.length === 10 && (cleanInputPhone === orderPhone || cleanInputPhone === orderSecPhone)) {
         isPhoneMatched = true;
       } else {
         return res.status(403).json({ message: 'Phone number does not match this order.' });
@@ -538,22 +607,25 @@ exports.trackOrder = async (req, res, next) => {
       delete orderObj.paymentDetails.razorpaySignature;
     }
 
-    // Mask sensitive PII (street address, email, phone) if requester is not authenticated owner, admin, or phone-verified
     const shouldMaskPii = !isOwner && !isAdmin && !isPhoneMatched;
     if (shouldMaskPii && orderObj.customer) {
+      if (orderObj.customer.name) {
+        const parts = orderObj.customer.name.trim().split(' ');
+        orderObj.customer.name = `${parts[0].slice(0, 2)}***`;
+      }
       if (orderObj.customer.address) {
         orderObj.customer.address.street = '**** (Hidden for Privacy)';
       }
       if (orderObj.customer.email) {
-        const parts = orderObj.customer.email.split('@');
-        orderObj.customer.email = parts.length === 2 ? `${parts[0].slice(0, 2)}***@${parts[1]}` : '***';
+        orderObj.customer.email = maskEmail(orderObj.customer.email);
       }
       if (orderObj.customer.phone) {
-        orderObj.customer.phone = `******${orderObj.customer.phone.slice(-4)}`;
+        orderObj.customer.phone = maskPhone(orderObj.customer.phone);
       }
       if (orderObj.customer.secondaryPhone) {
-        orderObj.customer.secondaryPhone = `******${orderObj.customer.secondaryPhone.slice(-4)}`;
+        orderObj.customer.secondaryPhone = maskPhone(orderObj.customer.secondaryPhone);
       }
+      delete orderObj.customer.gstNumber;
     }
 
     res.json(orderObj);
@@ -562,7 +634,7 @@ exports.trackOrder = async (req, res, next) => {
   }
 };
 
-// @desc    Get all orders by customer phone number (lookup for mobile users / guest orders)
+// @desc    Get authenticated user's orders associated with a phone number (prevents cross-customer scraping)
 // @route   GET /api/orders/by-phone/:phone
 exports.getOrdersByPhone = async (req, res, next) => {
   try {
@@ -580,16 +652,35 @@ exports.getOrdersByPhone = async (req, res, next) => {
       `91${cleanPhone}`,
       `0${cleanPhone}`
     ];
-    const orders = await Order.find({
+
+    const isAdmin = req.user && req.user.role === 'admin';
+    const userPhone = (req.user?.phone || '').replace(/\D/g, '').slice(-10);
+    const userEmail = (req.user?.email || '').toLowerCase().trim();
+    const isPhoneOwner = Boolean(userPhone && userPhone === cleanPhone);
+
+    const phoneFilter = {
       $or: [
         { 'customer.phone': { $in: phoneVariants } },
         { 'customer.secondaryPhone': { $in: phoneVariants } }
       ]
-    }).sort({ createdAt: -1 }).lean();
+    };
 
-    const isOwnerOrAdmin =
-      (req.user && req.user.role === 'admin') ||
-      (req.user && req.user.phone && req.user.phone.replace(/\D/g, '').endsWith(cleanPhone));
+    // Non-admins can only view orders tied to their account, email, or verified user phone
+    const query = isAdmin || isPhoneOwner
+      ? phoneFilter
+      : {
+          $and: [
+            phoneFilter,
+            {
+              $or: [
+                { user: req.user._id },
+                ...(userEmail ? [{ 'customer.email': userEmail }] : [])
+              ]
+            }
+          ]
+        };
+
+    const orders = await Order.find(query).sort({ createdAt: -1 }).limit(50).lean();
 
     const sanitizedOrders = orders.map((o) => {
       const obj = { ...o };
@@ -597,20 +688,103 @@ exports.getOrdersByPhone = async (req, res, next) => {
       if (obj.paymentDetails) {
         delete obj.paymentDetails.razorpaySignature;
       }
-      // Mask PII if lookup is unauthenticated to prevent scraping
-      if (!isOwnerOrAdmin && obj.customer) {
-        if (obj.customer.address) {
-          obj.customer.address.street = '**** (Hidden for Privacy)';
-        }
-        if (obj.customer.email) {
-          const parts = obj.customer.email.split('@');
-          obj.customer.email = parts.length === 2 ? `${parts[0].slice(0, 2)}***@${parts[1]}` : '***';
-        }
-      }
       return obj;
     });
 
     res.json(sanitizedOrders);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Customer / Guest Order Cancellation (only early-stage unshipped orders with atomic stock restore)
+// @route   POST /api/orders/:orderId/cancel
+exports.cancelOrder = async (req, res, next) => {
+  try {
+    const cleanId = (req.params.orderId || '').trim();
+    const reason = String(req.body?.reason || 'Cancelled by customer').trim().slice(0, 200);
+    const bodyPhone = String(req.body?.phone || req.query?.phone || '').replace(/\D/g, '').slice(-10);
+
+    const lookup = {
+      $or: [
+        { orderId: cleanId },
+        { orderId: cleanId.toUpperCase() },
+        ...(mongoose.isValidObjectId(cleanId) ? [{ _id: cleanId }] : [])
+      ]
+    };
+
+    const order = await Order.findOne(lookup);
+    if (!order) {
+      return res.status(404).json({ message: 'Order not found.' });
+    }
+
+    const isAdmin = req.user && req.user.role === 'admin';
+    const isOwner =
+      (req.user && order.user && req.user._id.toString() === order.user.toString()) ||
+      (req.user?.email && order.customer?.email && req.user.email.toLowerCase() === order.customer.email.toLowerCase());
+    const orderPhone = (order.customer?.phone || '').replace(/\D/g, '').slice(-10);
+    const isPhoneVerified = Boolean(bodyPhone && bodyPhone.length === 10 && bodyPhone === orderPhone);
+
+    if (!isAdmin && !isOwner && !isPhoneVerified) {
+      return res.status(403).json({
+        message: 'Authorization required: sign in with the purchasing account or verify your billing phone number.'
+      });
+    }
+
+    if (order.status === 'cancelled') {
+      return res.json({ success: true, message: 'Order is already cancelled.', order });
+    }
+
+    if (!['pending', 'yet_to_move', 'order_received', 'confirmed'].includes(order.status)) {
+      return res.status(400).json({
+        message: 'Orders that have already been shipped or delivered cannot be cancelled online. Please contact support.'
+      });
+    }
+
+    // Atomic transition guard to prevent double stock restoration on concurrent requests
+    const updatedOrder = await Order.findOneAndUpdate(
+      { _id: order._id, status: { $ne: 'cancelled' }, stockRestored: { $ne: true } },
+      {
+        $set: {
+          status: 'cancelled',
+          stockRestored: true,
+          'codVerification.deliveryOutcome': 'cancelled'
+        },
+        $push: {
+          'tracking.statusHistory': {
+            status: 'cancelled',
+            message: `Order cancelled (${reason}).`,
+            location: 'Boutique Showroom',
+            timestamp: new Date()
+          }
+        }
+      },
+      { new: true }
+    );
+
+    if (!updatedOrder) {
+      return res.status(409).json({ message: 'Order was already updated or cancelled.' });
+    }
+
+    await restoreOrderItemsAtomically(updatedOrder.items);
+    await recordRiskOutcome({
+      phone10: orderPhone,
+      email: updatedOrder.customer?.email,
+      addressFingerprint: updatedOrder.securityAudit?.addressFingerprint,
+      userId: updatedOrder.user,
+      outcome: 'cancelled'
+    });
+    await logAudit({
+      req,
+      action: 'CUSTOMER_CANCEL_ORDER',
+      targetType: 'order',
+      targetId: updatedOrder.orderId,
+      details: { reason }
+    });
+
+    const respObj = updatedOrder.toObject();
+    delete respObj.securityAudit;
+    res.json({ success: true, message: 'Order cancelled and inventory restored.', order: respObj });
   } catch (error) {
     next(error);
   }
@@ -622,7 +796,8 @@ exports.getOrdersByPhone = async (req, res, next) => {
 // @route   GET /api/orders/admin/all
 exports.adminGetOrders = async (req, res, next) => {
   try {
-    const { status, paymentStatus, page = 1, limit = 20, search, startDate, endDate } = req.query;
+    const { status, paymentStatus, search, startDate, endDate } = req.query;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
     const query = {};
 
     if (status && status !== 'all') {
@@ -642,8 +817,7 @@ exports.adminGetOrders = async (req, res, next) => {
     }
 
     if (search && typeof search === 'string' && search.trim()) {
-      const cleanSearch = search.trim();
-      const escaped = cleanSearch.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+      const escaped = escapeRegex(search.trim().slice(0, 80));
       query.$or = [
         { orderId: { $regex: escaped, $options: 'i' } },
         { 'paymentDetails.razorpayOrderId': { $regex: escaped, $options: 'i' } },
@@ -655,19 +829,25 @@ exports.adminGetOrders = async (req, res, next) => {
 
     if (startDate || endDate) {
       query.createdAt = {};
-      if (startDate) query.createdAt.$gte = new Date(startDate);
-      if (endDate) query.createdAt.$lte = new Date(endDate + 'T23:59:59.999Z');
+      if (startDate) {
+        const d1 = new Date(startDate);
+        if (!isNaN(d1.getTime())) query.createdAt.$gte = d1;
+      }
+      if (endDate) {
+        const d2 = new Date(`${endDate}T23:59:59.999Z`);
+        if (!isNaN(d2.getTime())) query.createdAt.$lte = d2;
+      }
+      if (Object.keys(query.createdAt).length === 0) delete query.createdAt;
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
     const total = await Order.countDocuments(query);
     const orders = await Order.find(query)
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(Number(limit))
+      .limit(limit)
       .lean();
 
-    res.json({ orders, page: Number(page), pages: Math.ceil(total / Number(limit)), total });
+    res.json({ orders, page, pages: Math.ceil(total / limit), total });
   } catch (error) {
     next(error);
   }
@@ -677,7 +857,10 @@ exports.adminGetOrders = async (req, res, next) => {
 // @route   GET /api/orders/admin/:id
 exports.adminGetOrder = async (req, res, next) => {
   try {
-    const order = await Order.findById(req.params.id).lean();
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid order ID' });
+    }
+    const order = await Order.findById(req.params.id).select('+securityAudit.riskScore +securityAudit.riskReasons').lean();
     if (!order) return res.status(404).json({ message: 'Order not found' });
     res.json(order);
   } catch (error) {
@@ -689,6 +872,9 @@ exports.adminGetOrder = async (req, res, next) => {
 // @route   PUT /api/orders/admin/:id/status
 exports.updateOrderStatus = async (req, res, next) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid order ID' });
+    }
     const { status, paymentStatus, paymentNotes, notes, tracking, expectedDeliveryDate } = req.body;
     const order = await Order.findById(req.params.id);
 
@@ -702,54 +888,49 @@ exports.updateOrderStatus = async (req, res, next) => {
         order.paidAt = new Date();
       }
     }
-    if (paymentNotes !== undefined) order.paymentNotes = paymentNotes;
-    if (notes !== undefined) order.notes = notes;
+    if (paymentNotes !== undefined) order.paymentNotes = String(paymentNotes).slice(0, 1000);
+    if (notes !== undefined) order.notes = String(notes).slice(0, 1000);
 
-    // Handle expectedDeliveryDate directly
     if (expectedDeliveryDate !== undefined) {
-      const trimmedDate = typeof expectedDeliveryDate === 'string' ? expectedDeliveryDate.trim() : '';
+      const trimmedDate = typeof expectedDeliveryDate === 'string' ? expectedDeliveryDate.trim().slice(0, 80) : '';
       order.expectedDeliveryDate = trimmedDate;
       if (!order.tracking) order.tracking = { statusHistory: [] };
       order.tracking.estimatedDelivery = trimmedDate;
     }
 
-    // Handle tracking info
-    if (tracking) {
-      if (!order.tracking) {
-        order.tracking = { statusHistory: [] };
-      }
+    if (tracking && typeof tracking === 'object') {
+      if (!order.tracking) order.tracking = { statusHistory: [] };
 
-      if (tracking.courier !== undefined) order.tracking.courier = tracking.courier.trim();
-      if (tracking.trackingNumber !== undefined) order.tracking.trackingNumber = tracking.trackingNumber.trim();
+      if (tracking.courier !== undefined) order.tracking.courier = String(tracking.courier).trim().slice(0, 80);
+      if (tracking.trackingNumber !== undefined) order.tracking.trackingNumber = String(tracking.trackingNumber).trim().slice(0, 80);
       if (tracking.estimatedDelivery !== undefined) {
-        const trimmedEst = typeof tracking.estimatedDelivery === 'string' ? tracking.estimatedDelivery.trim() : '';
+        const trimmedEst = typeof tracking.estimatedDelivery === 'string' ? tracking.estimatedDelivery.trim().slice(0, 80) : '';
         order.tracking.estimatedDelivery = trimmedEst;
         order.expectedDeliveryDate = trimmedEst;
       }
-      if (tracking.notes !== undefined) order.tracking.notes = tracking.notes.trim();
+      if (tracking.notes !== undefined) order.tracking.notes = String(tracking.notes).trim().slice(0, 500);
 
-      // Resolve tracking URL
-      if (tracking.trackingUrl && tracking.trackingUrl.trim()) {
-        order.tracking.trackingUrl = tracking.trackingUrl.trim();
+      if (tracking.trackingUrl && String(tracking.trackingUrl).trim()) {
+        const safeUrl = sanitizeHttpUrl(tracking.trackingUrl);
+        if (!safeUrl) {
+          return res.status(400).json({ message: 'Tracking URL must start with http:// or https://' });
+        }
+        order.tracking.trackingUrl = safeUrl;
       } else if (order.tracking.courier && order.tracking.trackingNumber) {
         const autoUrl = getCourierTrackingUrl(order.tracking.courier, order.tracking.trackingNumber);
         if (autoUrl) order.tracking.trackingUrl = autoUrl;
       }
 
-      // Add to status history
       const historyMsg = tracking.message || (status !== prevStatus ? `Status updated to ${status}` : 'Tracking updated');
-      if (!Array.isArray(order.tracking.statusHistory)) {
-        order.tracking.statusHistory = [];
-      }
+      if (!Array.isArray(order.tracking.statusHistory)) order.tracking.statusHistory = [];
       order.tracking.statusHistory.push({
         status: status || order.status,
-        message: historyMsg,
-        location: tracking.location || 'Boutique Showroom',
+        message: String(historyMsg).slice(0, 300),
+        location: String(tracking.location || 'Boutique Showroom').slice(0, 120),
         timestamp: new Date()
       });
     }
 
-    // Auto-log status transition in statusHistory if tracking was not explicitly passed
     if (status && status !== prevStatus && !tracking) {
       if (!order.tracking) order.tracking = { statusHistory: [] };
       if (!Array.isArray(order.tracking.statusHistory)) order.tracking.statusHistory = [];
@@ -760,7 +941,7 @@ exports.updateOrderStatus = async (req, res, next) => {
         delivered: 'Order delivered to doorstep.',
         cancelled: 'Order cancelled.'
       };
-      const alreadyHasThisStatus = order.tracking.statusHistory.some(h => h.status === status);
+      const alreadyHasThisStatus = order.tracking.statusHistory.some((h) => h.status === status);
       if (!alreadyHasThisStatus) {
         order.tracking.statusHistory.push({
           status,
@@ -771,40 +952,124 @@ exports.updateOrderStatus = async (req, res, next) => {
       }
     }
 
-    // If cancelled, restore stock for base product and variants
-    if (status === 'cancelled' && prevStatus !== 'cancelled') {
-      for (const item of order.items) {
-        const prod = await Product.findById(item.product);
-        if (prod) {
-          prod.stock = (prod.stock || 0) + item.quantity;
-          if (prod.variants && prod.variants.length > 0) {
-            const vIndex = prod.variants.findIndex(
-              (v) => (!item.size || v.size === item.size) && (!item.color || v.color === item.color)
-            );
-            if (vIndex >= 0) {
-              prod.variants[vIndex].stock = (prod.variants[vIndex].stock || 0) + item.quantity;
-            }
-          }
-          await prod.save();
-        }
-      }
+    // Atomic one-time stock restoration on cancellation
+    let shouldRestoreStock = false;
+    if (status === 'cancelled' && prevStatus !== 'cancelled' && !order.stockRestored) {
+      order.stockRestored = true;
+      shouldRestoreStock = true;
     }
 
     await order.save();
 
-    // Once admin confirms order received (status === 'confirmed'), dispatch confirmation email to user
+    if (shouldRestoreStock) {
+      await restoreOrderItemsAtomically(order.items);
+      await recordRiskOutcome({
+        phone10: (order.customer?.phone || '').replace(/\D/g, '').slice(-10),
+        email: order.customer?.email,
+        addressFingerprint: order.securityAudit?.addressFingerprint,
+        userId: order.user,
+        outcome: 'cancelled'
+      });
+    }
+
+    await logAudit({
+      req,
+      action: 'ADMIN_UPDATE_ORDER_STATUS',
+      targetType: 'order',
+      targetId: order.orderId,
+      details: { prevStatus, newStatus: order.status, paymentStatus: order.paymentStatus }
+    });
+
     if (status === 'confirmed' && prevStatus !== 'confirmed') {
       try {
         const { sendOrderConfirmationEmail } = require('../utils/emailService');
         sendOrderConfirmationEmail({ order }).catch((mailErr) =>
-          console.error(`⚠️ Email dispatch failed when admin confirmed order #${order.orderId}:`, mailErr)
+          console.error(`⚠️ Email dispatch failed when admin confirmed order #${order.orderId}:`, mailErr.message)
         );
       } catch (mailErr) {
-        console.warn('Could not dispatch confirmation email:', mailErr);
+        console.warn('Could not dispatch confirmation email:', mailErr.message);
       }
     }
 
     res.json(order);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Admin COD confirmation, RTO/refusal logging, or per-customer COD block toggle
+// @route   PUT /api/orders/admin/:id/cod-review
+exports.adminReviewCodOrder = async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid order ID' });
+    }
+    const { codConfirmed, deliveryOutcome, disableCodForCustomer, flagReason, adminNotes } = req.body;
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+
+    if (!order.codVerification) order.codVerification = {};
+    if (typeof codConfirmed === 'boolean') {
+      order.codVerification.codConfirmed = codConfirmed;
+      order.codVerification.manualReviewRequired = !codConfirmed;
+      order.codVerification.codConfirmedAt = codConfirmed ? new Date() : null;
+      order.codVerification.codConfirmedBy = req.user._id;
+    }
+    if (adminNotes !== undefined) {
+      order.codVerification.adminNotes = String(adminNotes).slice(0, 500);
+    }
+
+    const cleanPhone = (order.customer?.phone || '').replace(/\D/g, '').slice(-10);
+    const addrFp = order.securityAudit?.addressFingerprint || '';
+
+    if (deliveryOutcome && ['none', 'delivered', 'rto', 'refused', 'cancelled'].includes(deliveryOutcome)) {
+      const prevOutcome = order.codVerification.deliveryOutcome;
+      order.codVerification.deliveryOutcome = deliveryOutcome;
+      if ((deliveryOutcome === 'rto' || deliveryOutcome === 'refused') && prevOutcome !== deliveryOutcome) {
+        await recordRiskOutcome({
+          phone10: cleanPhone,
+          email: order.customer?.email,
+          addressFingerprint: addrFp,
+          userId: order.user,
+          outcome: deliveryOutcome
+        });
+      }
+    }
+
+    if (typeof disableCodForCustomer === 'boolean') {
+      const targets = [
+        ...(cleanPhone ? [{ identifierType: 'phone', identifierValue: cleanPhone }] : []),
+        ...(addrFp ? [{ identifierType: 'address', identifierValue: addrFp }] : [])
+      ];
+      await Promise.all(
+        targets.map((t) =>
+          RiskProfile.findOneAndUpdate(
+            t,
+            {
+              $setOnInsert: t,
+              $set: {
+                codDisabled: disableCodForCustomer,
+                isFlagged: disableCodForCustomer,
+                flagReason: String(flagReason || 'Moderated by admin on COD order review').slice(0, 200),
+                updatedBy: req.user._id
+              }
+            },
+            { upsert: true }
+          )
+        )
+      );
+    }
+
+    await order.save();
+    await logAudit({
+      req,
+      action: 'ADMIN_COD_REVIEW',
+      targetType: 'order',
+      targetId: order.orderId,
+      details: { codConfirmed, deliveryOutcome, disableCodForCustomer }
+    });
+
+    res.json({ success: true, order });
   } catch (error) {
     next(error);
   }
@@ -832,7 +1097,7 @@ exports.getOrderStats = async (req, res, next) => {
         { $match: { status: { $ne: 'cancelled' } } },
         { $group: { _id: null, total: { $sum: '$totalAmount' } } }
       ]),
-      Order.countDocuments({ status: { $in: ['pending', 'yet_to_move'] } }),
+      Order.countDocuments({ status: { $in: ['pending', 'yet_to_move', 'order_received'] } }),
       Order.aggregate([
         { $group: { _id: '$status', count: { $sum: 1 } } }
       ]),
@@ -843,9 +1108,9 @@ exports.getOrderStats = async (req, res, next) => {
 
     const totalRevenue = revenueResult[0]?.total || 0;
     const statusMap = {};
-    statusCounts.forEach(s => { statusMap[s._id] = s.count; });
+    statusCounts.forEach((s) => { statusMap[s._id] = s.count; });
     const paymentMap = {};
-    paymentCounts.forEach(p => { paymentMap[p._id || 'pending'] = p.count; });
+    paymentCounts.forEach((p) => { paymentMap[p._id || 'pending'] = p.count; });
 
     res.json({
       todayOrders,

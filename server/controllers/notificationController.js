@@ -1,5 +1,7 @@
+const mongoose = require('mongoose');
 const NotificationSubscription = require('../models/NotificationSubscription');
 const Product = require('../models/Product');
+const { normalizeEmail, normalizePhone } = require('../utils/securityHelpers');
 const {
   sendBackInStockSubscriptionEmail,
   sendBackInStockAlertEmail
@@ -10,16 +12,24 @@ const {
 exports.subscribeBackInStock = async (req, res, next) => {
   try {
     const { productId, color, size, email: bodyEmail, phone, name } = req.body;
-    const email = (req.user?.email || bodyEmail || '').trim().toLowerCase();
-    const contactPhone = (phone || req.user?.phone || '').trim();
-    const customerName = (name || req.user?.name || '').trim();
+    const emailNorm = normalizeEmail(req.user?.email || bodyEmail);
+    const customerName = (name || req.user?.name || '').trim().slice(0, 100);
 
-    if (!productId) {
-      return res.status(400).json({ message: 'Product ID is required' });
+    if (!productId || !mongoose.isValidObjectId(productId)) {
+      return res.status(400).json({ message: 'Valid Product ID is required' });
     }
 
-    if (!email || !/\S+@\S+\.\S+/.test(email)) {
+    if (!emailNorm.valid) {
       return res.status(400).json({ message: 'A valid email address is required to subscribe' });
+    }
+    const email = emailNorm.email;
+
+    let contactPhone = '';
+    const rawPhone = phone || req.user?.phone || '';
+    if (String(rawPhone).trim()) {
+      const pNorm = normalizePhone(rawPhone);
+      if (!pNorm.valid) return res.status(400).json({ message: pNorm.error });
+      contactPhone = pNorm.phone10;
     }
 
     const product = await Product.findById(productId);

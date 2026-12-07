@@ -80,8 +80,29 @@ const paymentDraftSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['pending', 'completed', 'failed'],
+    enum: ['pending', 'processing', 'completed', 'failed'],
     default: 'pending'
+  },
+  processingStartedAt: {
+    type: Date,
+    default: null
+  },
+  idempotencyKey: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  addressFingerprint: {
+    type: String,
+    default: ''
+  },
+  failureReason: {
+    type: String,
+    default: ''
+  },
+  razorpayPaymentId: {
+    type: String,
+    default: ''
   },
   createdAt: {
     type: Date,

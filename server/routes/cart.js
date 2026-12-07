@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { auth } = require('../middleware/auth');
+const { cartLimiter } = require('../middleware/rateLimiter');
 const {
   getCart,
   syncCart,
@@ -7,14 +9,14 @@ const {
   clearCart,
   validateCart
 } = require('../controllers/cartController');
-const { auth } = require('../middleware/auth');
 
-// Public route to validate live database stock for both guests and logged-in users
-router.post('/validate', validateCart);
+// Public live stock validation for cart (both guest and logged-in shoppers)
+router.post('/validate', cartLimiter, validateCart);
 
-router.get('/', auth, getCart);
-router.post('/sync', auth, syncCart);
-router.put('/', auth, updateCart);
-router.delete('/', auth, clearCart);
+// Authenticated cloud-synced cart endpoints
+router.get('/', auth, cartLimiter, getCart);
+router.post('/sync', auth, cartLimiter, syncCart);
+router.put('/', auth, cartLimiter, updateCart);
+router.delete('/', auth, cartLimiter, clearCart);
 
 module.exports = router;

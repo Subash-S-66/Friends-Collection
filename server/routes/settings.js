@@ -10,6 +10,8 @@ const {
 const { auth } = require('../middleware/auth');
 const admin = require('../middleware/admin');
 const upload = require('../middleware/upload');
+const { validateUploadedImages } = require('../middleware/upload');
+const { shippingLimiter, otpSendLimiter, otpVerifyLimiter, uploadLimiter, adminLimiter } = require('../middleware/rateLimiter');
 const { cacheMiddleware, invalidateCache } = require('../utils/cache');
 const { flushCategoryHelperCache } = require('../utils/settingsHelper');
 
@@ -28,12 +30,12 @@ const flushSettingsCache = (req, res, next) => {
 };
 
 // Public
-router.get('/', cacheMiddleware(300), getSettings);
+router.get('/', shippingLimiter, cacheMiddleware(300), getSettings);
 
 // Admin
-router.get('/admin/all', auth, admin, adminGetSettings);
-router.post('/admin/signature-otp', auth, admin, requestSignatureOtp);
-router.post('/admin/signature-verify', auth, admin, upload.single('signature'), flushSettingsCache, verifyAndSaveSignature);
-router.put('/admin/:key', auth, admin, flushSettingsCache, updateSetting);
+router.get('/admin/all', auth, admin, adminLimiter, adminGetSettings);
+router.post('/admin/signature-otp', auth, admin, adminLimiter, otpSendLimiter, requestSignatureOtp);
+router.post('/admin/signature-verify', auth, admin, adminLimiter, otpVerifyLimiter, uploadLimiter, upload.single('signature'), validateUploadedImages, flushSettingsCache, verifyAndSaveSignature);
+router.put('/admin/:key', auth, admin, adminLimiter, flushSettingsCache, updateSetting);
 
 module.exports = router;

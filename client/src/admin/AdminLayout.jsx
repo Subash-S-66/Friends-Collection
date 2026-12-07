@@ -119,7 +119,7 @@ const AdminLayout = () => {
   const allNavItems = navSections.flatMap((s) => s.items);
 
   return (
-    <div className="fixed inset-0 z-0 bg-neutral-50 flex overflow-hidden w-screen h-screen">
+    <div className="fixed inset-0 z-0 bg-neutral-50 flex overflow-hidden w-full h-dvh">
       {/* Mobile Sidebar Overlay */}
       {sidebarOpen && (
         <div
@@ -309,12 +309,12 @@ const AdminLayout = () => {
       {/* Main Content Area - Full height column with independent scrolling content */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {/* Top Navbar - Pinned at top, never scrolls */}
-        <header className="shrink-0 bg-white border-b border-neutral-200 py-3.5 px-4 sm:px-8 flex items-center justify-between shadow-xs z-30">
-          <div className="flex items-center gap-3">
+        <header className="shrink-0 bg-white border-b border-neutral-200 py-3 sm:py-3.5 px-3 sm:px-8 flex items-center justify-between gap-2 shadow-xs z-30">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             {/* Mobile Hamburger Drawer Button */}
             <button
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-neutral-600 hover:bg-neutral-100 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg text-neutral-600 hover:bg-neutral-100 cursor-pointer shrink-0"
               title="Open Navigation"
             >
               <HiOutlineMenu className="w-6 h-6" />
@@ -323,7 +323,7 @@ const AdminLayout = () => {
             {/* Desktop Sidebar Toggle Button */}
             <button
               onClick={toggleSidebarCollapse}
-              className="hidden lg:flex p-2 rounded-xl text-neutral-600 hover:text-primary hover:bg-neutral-100 transition-colors cursor-pointer border border-neutral-200/80"
+              className="hidden lg:flex p-2 rounded-xl text-neutral-600 hover:text-primary hover:bg-neutral-100 transition-colors cursor-pointer border border-neutral-200/80 shrink-0"
               title={isCollapsed ? 'Expand Sidebar' : 'Minimize Sidebar'}
             >
               {isCollapsed ? (
@@ -333,20 +333,20 @@ const AdminLayout = () => {
               )}
             </button>
 
-            <span className="font-serif text-lg font-bold text-neutral-900">
+            <span className="font-serif text-base sm:text-lg font-bold text-neutral-900 truncate">
               {allNavItems.find((n) =>
                 n.exact ? location.pathname === n.path : location.pathname.startsWith(n.path)
               )?.name || 'Control Panel'}
             </span>
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
             <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               <span>Database Connected</span>
             </div>
-            <span className="font-semibold text-neutral-700 bg-neutral-100 px-3 py-1.5 rounded-full">
-              {user?.name} (Admin)
+            <span className="font-semibold text-neutral-700 bg-neutral-100 px-2.5 sm:px-3 py-1.5 rounded-full truncate max-w-[130px] sm:max-w-none">
+              {user?.name} <span className="hidden xs:inline">(Admin)</span>
             </span>
           </div>
         </header>

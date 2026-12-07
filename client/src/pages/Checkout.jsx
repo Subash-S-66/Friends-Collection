@@ -33,6 +33,17 @@ const Checkout = () => {
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [selectedAddressForEdit, setSelectedAddressForEdit] = useState(null);
 
+  // Idempotency key & optional risk-triggered COD verification OTP state
+  const generateIdempotencyKey = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `fc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const [idempotencyKey, setIdempotencyKey] = useState(generateIdempotencyKey);
+  const [codOtpRequired, setCodOtpRequired] = useState(false);
+  const [codOtp, setCodOtp] = useState('');
+  const [codOtpSent, setCodOtpSent] = useState(false);
+  const [codOtpSending, setCodOtpSending] = useState(false);
+
   const handleOpenAddAddress = () => {
     setSelectedAddressForEdit(null);
     setAddressModalOpen(true);
@@ -159,6 +170,29 @@ const Checkout = () => {
       })
       .catch((err) => console.warn('Could not load Razorpay key from backend:', err));
   }, []);
+
+  const handleSendCodOtp = async () => {
+    const cleanPhone = (formData.phone || '').replace(/\D/g, '');
+    const cleanEmail = (formData.email || '').trim();
+    if (!/^[6-9]\d{9}$/.test(cleanPhone) || !cleanEmail) {
+      toast.error('Please enter valid phone and email first.');
+      return;
+    }
+    setCodOtpSending(true);
+    try {
+      const res = await API.post('/orders/cod-otp', {
+        phone: cleanPhone,
+        email: cleanEmail,
+        name: formData.name.trim()
+      });
+      setCodOtpSent(true);
+      toast.success(res.data?.message || 'Verification code sent to your email.');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Could not send COD verification code.');
+    } finally {
+      setCodOtpSending(false);
+    }
+  };
 
   const loadRazorpayScript = () => {
     return new Promise((resolve) => {
@@ -423,6 +457,8 @@ const Checkout = () => {
 
       const orderPayload = {
         sessionId,
+        idempotencyKey,
+        ...(codOtp ? { codOtp: codOtp.trim() } : {}),
         items: availableItems.map((item) => ({
           product: item.product,
           quantity: item.quantity,
@@ -495,6 +531,7 @@ const Checkout = () => {
               },
             },
             sessionId,
+            idempotencyKey,
             saveAddress: formData.saveInfo
           });
           rzpOrderData = createRes.data;
@@ -624,14 +661,20 @@ const Checkout = () => {
     } catch (err) {
       setSubmitting(false);
       console.error('Checkout error:', err);
+      const data = err.response?.data || {};
+      if (data.requiresCodOtp) {
+        setCodOtpRequired(true);
+        setIdempotencyKey(generateIdempotencyKey());
+      }
       const msg =
-        err.response?.data?.message ||
+        data.message ||
         (err.response?.status === 429
           ? 'Too many order attempts. Please wait a few minutes before trying again.'
           : 'Failed to place order. Please check your details and try again.');
       setErrorMsg(msg);
       toast.error(msg);
-      if (err.response?.data?.isOutOfStock || msg.toLowerCase().includes('out of stock')) {
+      if (data.isOutOfStock || msg.toLowerCase().includes('out of stock')) {
+        setIdempotencyKey(generateIdempotencyKey());
         refreshCartStock();
       }
     } finally {
@@ -680,6 +723,41 @@ const Checkout = () => {
             {errorMsg && (
               <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium animate-shake break-words">
                 {errorMsg}
+              </div>
+            )}
+
+            {codOtpRequired && formData.paymentMethod === 'cod' && (
+              <div className="p-4 sm:p-5 rounded-3xl bg-amber-50 border-2 border-amber-300 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-bold text-sm text-amber-950">Quick COD Order Verification Required</h3>
+                    <p className="text-xs text-amber-800 mt-0.5">
+                      For extra security on this Cash on Delivery order, send a 6-digit confirmation code to your email and enter it below.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={codOtpSending}
+                    onClick={handleSendCodOtp}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {codOtpSending ? 'Sending...' : codOtpSent ? 'Resend Code' : 'Send Code'}
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={codOtp}
+                    onChange={(e) => setCodOtp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Enter 6-digit confirmation code"
+                    className="flex-1 px-4 py-2.5 rounded-xl border border-amber-300 bg-white font-mono text-sm font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <span className="text-[11px] text-amber-800 font-medium">
+                    Then tap &ldquo;Place Cash on Delivery Order&rdquo; again.
+                  </span>
+                </div>
               </div>
             )}
 

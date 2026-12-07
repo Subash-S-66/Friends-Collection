@@ -4,18 +4,18 @@ const { body } = require('express-validator');
 const {
   register,
   login,
+  googleAuth,
   getMe,
   updateProfile,
   addAddress,
   updateAddress,
   deleteAddress,
-  googleAuth,
   requestVerificationToken,
   verifyTokenAndLogin,
-  forgotPasswordRequest,
-  forgotPasswordVerify,
   verifyEmailToken,
   resendVerification,
+  forgotPasswordRequest,
+  forgotPasswordVerify,
   requestEmailChange,
   verifyEmailChange,
   cancelEmailChange,
@@ -23,44 +23,70 @@ const {
   logoutAll
 } = require('../controllers/authController');
 const { auth } = require('../middleware/auth');
-const { authLimiter } = require('../middleware/rateLimiter');
+const {
+  registerLimiter,
+  loginLimiter,
+  otpSendLimiter,
+  otpSendIpHourlyLimiter,
+  otpSendIpDailyLimiter,
+  otpVerifyLimiter,
+  forgotPasswordLimiter,
+  passwordResetLimiter,
+  profileUpdateLimiter
+} = require('../middleware/rateLimiter');
+const securityConfig = require('../config/securityConfig');
 
-router.post('/register', authLimiter, [
-  body('name').trim().notEmpty().withMessage('Name is required'),
-  body('email').isEmail().withMessage('Valid email is required'),
-  body('phone').matches(/^[6-9]\d{9}$/).withMessage('Valid 10-digit phone number required'),
-  body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters')
-], register);
+router.post(
+  '/register',
+  registerLimiter,
+  otpSendIpHourlyLimiter,
+  [
+    body('name').trim().isLength({ min: 1, max: 100 }).withMessage('Name is required (max 100 characters)'),
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('password')
+      .isLength({ min: securityConfig.auth.minPasswordLength, max: securityConfig.auth.maxPasswordLength })
+      .withMessage(`Password must be ${securityConfig.auth.minPasswordLength}-${securityConfig.auth.maxPasswordLength} characters`)
+  ],
+  register
+);
 
-router.post('/login', authLimiter, [
-  body('email').trim().notEmpty().withMessage('Valid email or username is required'),
-  body('password').notEmpty().withMessage('Password is required')
-], login);
+router.post(
+  '/login',
+  loginLimiter,
+  [
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('password')
+      .notEmpty()
+      .isLength({ max: securityConfig.auth.maxPasswordLength })
+      .withMessage('Password is required')
+  ],
+  login
+);
 
-// Google OAuth
-router.post('/google', authLimiter, googleAuth);
+// Google OAuth Sign-In / Sign-Up
+router.post('/google', loginLimiter, googleAuth);
 
-// 6-Digit Email Token Verification (Manual login / sign up)
-router.post('/request-token', authLimiter, requestVerificationToken);
-router.post('/verify-token', authLimiter, verifyTokenAndLogin);
+// Passwordless 6-digit login code (OTP)
+router.post('/request-token', otpSendIpHourlyLimiter, otpSendIpDailyLimiter, otpSendLimiter, requestVerificationToken);
+router.post('/verify-token', otpVerifyLimiter, verifyTokenAndLogin);
 
-// Account Registration Token Verification
-router.post('/verify-email-token', authLimiter, verifyEmailToken);
-router.post('/resend-verification', authLimiter, resendVerification);
+// Account verification routes
+router.post('/verify-email-token', otpVerifyLimiter, verifyEmailToken);
+router.post('/resend-verification', otpSendIpHourlyLimiter, otpSendIpDailyLimiter, otpSendLimiter, resendVerification);
 
-// Forgot Password OTP Flow
-router.post('/forgot-password-request', authLimiter, forgotPasswordRequest);
-router.post('/forgot-password-verify', authLimiter, forgotPasswordVerify);
+// Forgot password routes
+router.post('/forgot-password-request', forgotPasswordLimiter, otpSendIpHourlyLimiter, otpSendIpDailyLimiter, otpSendLimiter, forgotPasswordRequest);
+router.post('/forgot-password-verify', passwordResetLimiter, forgotPasswordVerify);
 
 router.get('/me', auth, getMe);
 router.post('/logout', logout);
 router.post('/logout-all', auth, logoutAll);
-router.put('/profile', auth, updateProfile);
-router.post('/request-email-change', auth, authLimiter, requestEmailChange);
-router.post('/verify-email-change', auth, authLimiter, verifyEmailChange);
+router.put('/profile', auth, profileUpdateLimiter, updateProfile);
+router.post('/request-email-change', auth, otpSendIpHourlyLimiter, otpSendLimiter, requestEmailChange);
+router.post('/verify-email-change', auth, otpVerifyLimiter, verifyEmailChange);
 router.post('/cancel-email-change', auth, cancelEmailChange);
-router.post('/address', auth, addAddress);
-router.put('/address/:id', auth, updateAddress);
-router.delete('/address/:id', auth, deleteAddress);
+router.post('/address', auth, profileUpdateLimiter, addAddress);
+router.put('/address/:id', auth, profileUpdateLimiter, updateAddress);
+router.delete('/address/:id', auth, profileUpdateLimiter, deleteAddress);
 
 module.exports = router;
