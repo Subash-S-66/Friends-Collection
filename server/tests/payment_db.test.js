@@ -559,7 +559,26 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   ]);
 
   assert.equal([vv1, vv2].filter((r) => r.status === 200).length, 1);
-  assert.equal([vv1, vv2].filter((r) => r.status === 409 && r.json.autoRefunded === true).length, 1);
+  const varLosers = [vv1, vv2].filter((r) => r.status === 409 && r.json.autoRefunded === true);
+  assert.equal(varLosers.length, 1);
+  assert.ok(varLosers[0].json.refundId);
+  assert.ok(varLosers[0].json.paymentId);
+  assert.ok(varLosers[0].json.razorpayOrderId);
+  assert.equal(varLosers[0].json.refundDays, '5–7 business days');
+
+  const { sendAutoRefundOutOfStockEmail } = require('../utils/emailService');
+  const refundMailRes = await sendAutoRefundOutOfStockEmail({
+    to: 'race.loser@example.com',
+    customerName: 'Race Loser',
+    customerPhone: '9876504444',
+    items: [{ title: 'Variant Kurti Set', size: 'S', color: 'Maroon', quantity: 1 }],
+    amountInr: varLosers[0].json.amountInr,
+    razorpayOrderId: varLosers[0].json.razorpayOrderId,
+    razorpayPaymentId: varLosers[0].json.paymentId,
+    refundId: varLosers[0].json.refundId,
+    autoRefunded: true
+  });
+  assert.equal(refundMailRes.success, true);
 
   const updatedVariantDress = await Product.findById(variantDress._id);
   const vS = updatedVariantDress.variants.find((v) => v.size === 'S');

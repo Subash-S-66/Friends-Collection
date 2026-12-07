@@ -240,6 +240,7 @@ const Checkout = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [outOfStockRefundNotice, setOutOfStockRefundNotice] = useState(null);
 
   // Amazon / Flipkart style Cash on Delivery validation:
   // If ANY item in available cart has acceptCashOnDelivery === false, disable COD
@@ -282,8 +283,8 @@ const Checkout = () => {
 
   // Pre-fill form from user account or saved guest address (without clobbering active typing)
   useEffect(() => {
-    // If order has already been placed or is currently being processed, NEVER redirect to /cart!
-    if (isOrderPlacedRef.current || submitting) return;
+    // If order has already been placed, sold-out refund notice is shown, or submission is active, NEVER redirect to /cart!
+    if (isOrderPlacedRef.current || outOfStockRefundNotice || submitting) return;
 
     if (availableItems.length === 0) {
       navigate('/cart');
@@ -326,7 +327,7 @@ const Checkout = () => {
         pincode: saved.pincode || '',
       }));
     }
-  }, [user, availableItems.length, navigate, submitting]);
+  }, [user, availableItems.length, navigate, submitting, outOfStockRefundNotice]);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -574,11 +575,15 @@ const Checkout = () => {
               setSubmitting(true);
               toast.loading('Verifying secure payment with Razorpay...', { id: 'rzp-verify' });
 
-              const verifyRes = await API.post('/payment/verify', {
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature
-              });
+              const verifyRes = await API.post(
+                '/payment/verify',
+                {
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature
+                },
+                { timeout: 30000 }
+              );
 
               if (verifyRes.data?.success && verifyRes.data?.order) {
                 // Mark order placed immediately to prevent any empty-cart redirection
@@ -600,12 +605,26 @@ const Checkout = () => {
             } catch (vErr) {
               console.error('Verification error:', vErr);
               setIdempotencyKey(generateIdempotencyKey());
-              const vMsg = vErr.response?.data?.message || 'Payment verification failed. Your items remain in your cart.';
-              if (vErr.response?.data?.isOutOfStock) {
-                setErrorMsg(vMsg);
+              const errData = vErr.response?.data || {};
+              const vMsg = errData.message || 'Payment verification failed. Your items remain in your cart.';
+              if (errData.isOutOfStock) {
+                isOrderPlacedRef.current = true;
+                setOutOfStockRefundNotice({
+                  message: vMsg,
+                  autoRefunded: Boolean(errData.autoRefunded),
+                  refundId: errData.refundId || '',
+                  paymentId: errData.paymentId || response?.razorpay_payment_id || '',
+                  razorpayOrderId: errData.razorpayOrderId || response?.razorpay_order_id || rzpOrderData.razorpayOrderId || '',
+                  amountInr: errData.amountInr ?? grandTotal,
+                  refundDays: errData.refundDays || '5–7 business days',
+                  itemTitle: errData.failedItem?.title || '',
+                  email: cleanEmail
+                });
+                toast.dismiss('rzp-verify');
                 refreshCartStock();
+              } else {
+                toast.error(vMsg, { id: 'rzp-verify', duration: 8000 });
               }
-              toast.error(vMsg, { id: 'rzp-verify', duration: 8000 });
             } finally {
               setSubmitting(false);
             }
@@ -703,6 +722,113 @@ const Checkout = () => {
   const cleanPhoneInput = (formData.phone || '').toString().replace(/\D/g, '');
   const isPhoneValid = /^[6-9]\d{9}$/.test(cleanPhoneInput);
   const isEmailValid = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test((formData.email || '').toString().trim());
+
+  if (outOfStockRefundNotice) {
+    const waSupportText = encodeURIComponent(
+      `Hi Friends Collections Support, my dress sold out during payment.\nOrder Ref: ${outOfStockRefundNotice.razorpayOrderId}\nTransaction ID: ${outOfStockRefundNotice.paymentId}\nRefund ID: ${outOfStockRefundNotice.refundId || 'Pending'}`
+    );
+    return (
+      <div className="min-h-screen bg-cream py-10 sm:py-16 px-4">
+        <div className="max-w-xl mx-auto bg-white rounded-3xl p-6 sm:p-10 shadow-xl border border-amber-200/90 space-y-6 animate-fade-in">
+          <div className="text-center space-y-3">
+            <div className={`w-16 h-16 mx-auto rounded-2xl flex items-center justify-center ${
+              outOfStockRefundNotice.autoRefunded ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'
+            }`}>
+              <HiOutlineExclamationCircle className="w-9 h-9" />
+            </div>
+            <span className={`inline-block text-[11px] font-bold uppercase tracking-widest px-3 py-1 rounded-full border ${
+              outOfStockRefundNotice.autoRefunded
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}>
+              {outOfStockRefundNotice.autoRefunded ? 'Automatic Refund Initiated' : 'Item Sold Out During Payment'}
+            </span>
+            <h1 className="font-serif text-2xl sm:text-3xl font-bold text-neutral-900">
+              This Item Just Sold Out
+            </h1>
+            <p className="text-sm text-neutral-600 leading-relaxed">
+              Sorry, {outOfStockRefundNotice.itemTitle ? <strong>"{outOfStockRefundNotice.itemTitle}"</strong> : 'the last available piece'} was purchased by another shopper moments before your order could be confirmed. Your order was not created.
+            </p>
+          </div>
+
+          <div className={`p-4 rounded-2xl border text-xs sm:text-sm leading-relaxed ${
+            outOfStockRefundNotice.autoRefunded
+              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+              : 'bg-amber-50/80 border-amber-200 text-amber-950'
+          }`}>
+            {outOfStockRefundNotice.autoRefunded ? (
+              <p>
+                <strong>Full Refund Initiated:</strong>{' '}
+                <strong className="font-numeric">{formatPrice(outOfStockRefundNotice.amountInr)}</strong> has been automatically refunded to your original payment method and will typically be credited within <strong>{outOfStockRefundNotice.refundDays}</strong>.
+              </p>
+            ) : (
+              <p>
+                <strong>Refund Assistance:</strong> If money was debited from your account, please contact our support team on WhatsApp or email with your Transaction ID below for an immediate full refund (<strong>{outOfStockRefundNotice.refundDays}</strong>).
+              </p>
+            )}
+          </div>
+
+          <div className="bg-neutral-50 border border-neutral-200 rounded-2xl p-4 sm:p-5 space-y-2.5 text-xs sm:text-sm">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-neutral-500">Refund Amount</span>
+              <span className="font-numeric font-bold text-primary">{formatPrice(outOfStockRefundNotice.amountInr)}</span>
+            </div>
+            {outOfStockRefundNotice.refundId && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-neutral-500">Refund ID</span>
+                <span className="font-mono font-bold text-emerald-700 break-all text-right">{outOfStockRefundNotice.refundId}</span>
+              </div>
+            )}
+            {outOfStockRefundNotice.paymentId && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-neutral-500">Transaction / Payment ID</span>
+                <span className="font-mono font-semibold text-neutral-900 break-all text-right">{outOfStockRefundNotice.paymentId}</span>
+              </div>
+            )}
+            {outOfStockRefundNotice.razorpayOrderId && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-neutral-500">Order Reference</span>
+                <span className="font-mono text-neutral-700 break-all text-right">{outOfStockRefundNotice.razorpayOrderId}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-neutral-500">Refund Timeline</span>
+              <span className="font-semibold text-neutral-900">{outOfStockRefundNotice.refundDays}</span>
+            </div>
+          </div>
+
+          {outOfStockRefundNotice.email && (
+            <p className="text-center text-xs text-neutral-600">
+              A confirmation email with your Refund ID and Transaction ID has been sent to <strong>{outOfStockRefundNotice.email}</strong>.
+            </p>
+          )}
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <Link
+              to="/shop"
+              className="flex-1 py-3 px-4 rounded-xl bg-primary hover:bg-primary-light text-white font-bold text-xs sm:text-sm text-center transition-colors"
+            >
+              Browse Similar Dresses
+            </Link>
+            <Link
+              to="/cart"
+              className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 font-semibold text-xs sm:text-sm text-center transition-colors"
+            >
+              Back to Bag
+            </Link>
+            <a
+              href={`https://wa.me/919500757024?text=${waSupportText}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm text-center transition-colors"
+            >
+              WhatsApp Support
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-cream py-6 sm:py-12 overflow-x-hidden">

@@ -53,6 +53,7 @@ async function attemptOutOfStockAutoRefund({
   if (!razorpay || !razorpayPaymentId || !amountPaise) {
     return { refunded: false, refundId: '' };
   }
+  const amountInr = Math.round(Number(amountPaise)) / 100;
   try {
     const refund = await razorpay.payments.refund(razorpayPaymentId, {
       amount: Number(amountPaise),
@@ -61,9 +62,10 @@ async function attemptOutOfStockAutoRefund({
         reason: 'Automatic refund: item sold out during concurrent checkout'
       }
     });
+    const refundId = refund?.id || '';
     if (draft) {
       draft.razorpayPaymentId = razorpayPaymentId;
-      draft.failureReason = `${draft.failureReason || 'Out of stock'} | Auto-refund ${refund?.id || 'initiated'}`;
+      draft.failureReason = `${draft.failureReason || 'Out of stock'} | Auto-refund ${refundId || 'initiated'}`;
       await draft.save().catch(() => {});
     }
     await logAudit({
@@ -72,9 +74,27 @@ async function attemptOutOfStockAutoRefund({
       targetType: 'payment',
       targetId: razorpayOrderId,
       status: 'success',
-      details: { razorpayPaymentId, refundId: refund?.id || '', amountPaise: Number(amountPaise) }
+      details: { razorpayPaymentId, refundId, amountPaise: Number(amountPaise) }
     }).catch(() => {});
-    return { refunded: true, refundId: refund?.id || '' };
+
+    if (draft?.customer?.email) {
+      const { sendAutoRefundOutOfStockEmail } = require('../utils/emailService');
+      sendAutoRefundOutOfStockEmail({
+        to: draft.customer.email,
+        customerName: draft.customer.name,
+        customerPhone: draft.customer.phone,
+        items: draft.items || [],
+        amountInr,
+        razorpayOrderId,
+        razorpayPaymentId,
+        refundId,
+        autoRefunded: true
+      }).catch((mailErr) => {
+        console.error('⚠️ Auto-refund email failed:', mailErr?.message || mailErr);
+      });
+    }
+
+    return { refunded: true, refundId };
   } catch (err) {
     console.error('[Auto-Refund Error] Concurrent stock-out refund failed:', err?.message || err);
     await logAudit({
@@ -85,6 +105,24 @@ async function attemptOutOfStockAutoRefund({
       status: 'failed',
       details: { razorpayPaymentId, error: err?.message || 'Refund failed' }
     }).catch(() => {});
+
+    if (draft?.customer?.email) {
+      const { sendAutoRefundOutOfStockEmail } = require('../utils/emailService');
+      sendAutoRefundOutOfStockEmail({
+        to: draft.customer.email,
+        customerName: draft.customer.name,
+        customerPhone: draft.customer.phone,
+        items: draft.items || [],
+        amountInr,
+        razorpayOrderId,
+        razorpayPaymentId,
+        refundId: '',
+        autoRefunded: false
+      }).catch((mailErr) => {
+        console.error('⚠️ Refund failure notification email failed:', mailErr?.message || mailErr);
+      });
+    }
+
     return { refunded: false, refundId: '' };
   }
 }
@@ -627,12 +665,17 @@ router.post(
             ? `Sorry, the last piece sold out moments ago before your order could be confirmed. An automatic full refund (${refundResult.refundId}) has been initiated to your original payment method (typically reflects in 5–7 business days).`
             : `Sorry, the last piece sold out moments ago before your order could be confirmed. If money was debited, contact support with Payment ID ${razorpay_payment_id} for an immediate refund.`
           : finalized.message;
+        const paidPaise = Number(payment.amount || draft.grandTotalPaise || 0);
         return res.status(finalized.status || 409).json({
           success: false,
           isOutOfStock: finalized.isOutOfStock,
           failedItem: finalized.failedItem,
           autoRefunded: refundResult.refunded,
           refundId: refundResult.refundId || undefined,
+          paymentId: razorpay_payment_id,
+          razorpayOrderId: razorpay_order_id,
+          amountInr: Math.round(paidPaise) / 100,
+          refundDays: '5–7 business days',
           message
         });
       }

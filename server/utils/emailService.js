@@ -1569,6 +1569,142 @@ exports.sendOrderConfirmationEmail = async ({ order }) => {
   }
 };
 
+// 5B. Send Automatic Refund Notification Email (when concurrent checkout exhausts last item)
+exports.sendAutoRefundOutOfStockEmail = async ({
+  to,
+  customerName = '',
+  customerPhone = '',
+  items = [],
+  amountInr = 0,
+  razorpayOrderId = '',
+  razorpayPaymentId = '',
+  refundId = '',
+  autoRefunded = true
+}) => {
+  try {
+    if (!to) {
+      return { success: false, reason: 'No customer email provided' };
+    }
+
+    const mailClient = await getTransporter();
+    const clientUrl = (process.env.CLIENT_URL || 'https://friends-collection.vercel.app')
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '');
+    const safeName = escapeHtml(customerName || 'Customer');
+    const safeOrderId = escapeHtml(razorpayOrderId || 'N/A');
+    const safePaymentId = escapeHtml(razorpayPaymentId || 'N/A');
+    const safeRefundId = escapeHtml(refundId || 'Pending Manual Verification');
+    const formattedAmount = Number(amountInr || 0).toLocaleString('en-IN');
+
+    const itemsSummaryHtml = (Array.isArray(items) ? items : [])
+      .map((it) => {
+        const title = escapeHtml(it.title || 'Garment');
+        const variant = [it.color, it.size].filter(Boolean).map(escapeHtml).join(' • ');
+        return `<li style="margin: 4px 0; color: #2D2522; font-size: 13px;">
+          <strong>${title}</strong>${variant ? ` (${variant})` : ''} × ${Number(it.quantity) || 1}
+        </li>`;
+      })
+      .join('');
+
+    const whatsappHelpMsg = `Hi Friends Collections Support, my order item sold out during payment.\nOrder Ref: ${razorpayOrderId}\nTransaction ID: ${razorpayPaymentId}\nRefund ID: ${refundId || 'N/A'}\nPhone: +91 ${customerPhone || ''}`;
+    const whatsappHelpUrl = `https://wa.me/919500757024?text=${encodeURIComponent(whatsappHelpMsg)}`;
+
+    const statusBadge = autoRefunded
+      ? `<span style="display: inline-block; background: #E6F4EA; color: #137333; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.14em; padding: 6px 14px; border-radius: 9999px; border: 1px solid #CEEAD6;">💸 Item Sold Out • Automatic Refund Initiated</span>`
+      : `<span style="display: inline-block; background: #FEF7E0; color: #B06000; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.14em; padding: 6px 14px; border-radius: 9999px; border: 1px solid #FEEFC3;">⚠️ Item Sold Out • Refund Support Required</span>`;
+
+    const leadCopy = autoRefunded
+      ? `The last available piece was purchased by another shopper moments before your order could be finalized, so no order was created. <strong>Your full payment of ₹${formattedAmount} has been automatically refunded</strong> and will reflect in your original payment method within <strong>5–7 business days</strong>.`
+      : `The last available piece was purchased by another shopper moments before your order could be finalized, so no order was created. Please share the Transaction ID below with our support team on WhatsApp or email so we can complete your full refund of <strong>₹${formattedAmount}</strong> immediately (5–7 business days).`;
+
+    const contentHtml = `
+      <div style="text-align: center; margin-bottom: 22px;">
+        ${statusBadge}
+        <h2 class="content-title" style="margin-top: 14px; margin-bottom: 10px;">
+          Refund Details for Your Payment
+        </h2>
+        <p class="content-text" style="text-align: center; max-width: 500px; margin: 0 auto;">
+          Dear <strong>${safeName}</strong>,<br><br>
+          ${leadCopy}
+        </p>
+      </div>
+
+      <div style="background: #FAF7F2; border: 1px solid #EEDCD0; border-radius: 14px; padding: 18px 20px; margin: 20px 0;">
+        <strong style="color: #4A0E17; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; display: block; margin-bottom: 10px;">
+          Transaction & Refund Reference
+        </strong>
+        <table width="100%" cellpadding="0" cellspacing="0" style="font-size: 13px; line-height: 1.9;">
+          <tr>
+            <td style="color: #665C58;">Refund Amount:</td>
+            <td style="text-align: right; font-weight: 800; color: #4A0E17;">₹${formattedAmount}</td>
+          </tr>
+          <tr>
+            <td style="color: #665C58;">Refund ID:</td>
+            <td style="text-align: right; font-family: monospace; font-weight: 700; color: #137333;">${safeRefundId}</td>
+          </tr>
+          <tr>
+            <td style="color: #665C58;">Transaction / Payment ID:</td>
+            <td style="text-align: right; font-family: monospace; font-weight: 600; color: #2D2522;">${safePaymentId}</td>
+          </tr>
+          <tr>
+            <td style="color: #665C58;">Order Reference:</td>
+            <td style="text-align: right; font-family: monospace; color: #2D2522;">${safeOrderId}</td>
+          </tr>
+          <tr>
+            <td style="color: #665C58;">Estimated Credit Time:</td>
+            <td style="text-align: right; font-weight: 700; color: #2D2522;">5–7 Business Days</td>
+          </tr>
+        </table>
+      </div>
+
+      ${itemsSummaryHtml ? `
+        <div style="background: #FFFFFF; border: 1px solid #EEDCD0; border-radius: 14px; padding: 14px 18px; margin: 16px 0;">
+          <strong style="color: #4A0E17; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; display: block; margin-bottom: 6px;">Sold-Out Item(s):</strong>
+          <ul style="margin: 0; padding-left: 18px;">${itemsSummaryHtml}</ul>
+        </div>
+      ` : ''}
+
+      <div style="text-align: center; margin: 24px 0 12px;">
+        <a href="${whatsappHelpUrl}" target="_blank" style="display: inline-block; background: #25D366; color: #FFFFFF !important; text-decoration: none; padding: 12px 26px; font-size: 12px; font-weight: 800; border-radius: 9999px; margin: 4px;">
+          💬 Need Help on WhatsApp
+        </a>
+        <a href="${clientUrl}/shop" target="_blank" style="display: inline-block; background: #4A0E17; color: #FFFFFF !important; text-decoration: none; padding: 12px 26px; font-size: 12px; font-weight: 700; border-radius: 9999px; margin: 4px;">
+          Browse Similar Dresses →
+        </a>
+      </div>
+
+      <p class="content-text" style="font-size: 12px; color: #7A726E; text-align: center; margin-top: 16px;">
+        Helpline: <a href="tel:+919500757024" style="color: #4A0E17; font-weight: 600;">+91 95007 57024</a> • Help Desk: <a href="mailto:${getSupportEmail()}" style="color: #4A0E17; font-weight: 600;">${getSupportEmail()}</a>
+      </p>
+    `;
+
+    const html = wrapInFriendsTheme({
+      title: autoRefunded
+        ? `Automatic Refund Initiated (${safeRefundId}) - Friends Collections`
+        : `Item Sold Out • Payment Refund Reference - Friends Collections`,
+      preheader: `Item sold out before confirmation. Full refund of ₹${formattedAmount} (Refund ID: ${safeRefundId}) will reflect in 5–7 business days.`,
+      contentHtml
+    });
+
+    const info = await mailClient.sendMail({
+      from: process.env.EMAIL_FROM || '"Friends Collections" <friends.collection06@gmail.com>',
+      to,
+      replyTo: getSupportReplyTo(),
+      subject: autoRefunded
+        ? `💸 Automatic Refund Initiated (₹${formattedAmount}) • Ref #${razorpayOrderId}`
+        : `⚠️ Item Sold Out • Payment Refund Reference #${razorpayOrderId}`,
+      html,
+      attachments: getLogoAttachment()
+    });
+
+    return { success: true, messageId: info?.messageId };
+  } catch (error) {
+    console.error('❌ [Email Error] sendAutoRefundOutOfStockEmail:', error);
+    return { success: false, error: error.message };
+  }
+};
+
 // 6. Send Customer Inquiry Notification to Boutique Business Email
 exports.sendContactInquiryToBusinessEmail = async ({ inquiry }) => {
   try {
