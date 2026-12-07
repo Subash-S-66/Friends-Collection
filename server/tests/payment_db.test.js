@@ -569,4 +569,61 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   assert.equal(vM.stock, 1);
   assert.equal(vL.stock, 2);
   assert.equal(updatedVariantDress.stock, 3);
+
+  // 12. Variant-level auto-restock notification: S (0 -> 2) notifies Size S waiter even while M=5, keeps L=0 waiter pending
+  const NotificationSubscription = require('../models/NotificationSubscription');
+  const notifyDress = await Product.create({
+    title: 'Variant Notify Anarkali',
+    slug: 'variant-notify-anarkali',
+    description: 'Variant waitlist test',
+    price: 2100,
+    images: ['https://example.com/anarkali-notify.jpg'],
+    category: umbCat._id,
+    gender: 'women',
+    stock: 5,
+    variants: [
+      { size: 'S', color: 'Maroon', stock: 0 },
+      { size: 'M', color: 'Maroon', stock: 5 },
+      { size: 'L', color: 'Maroon', stock: 0 }
+    ],
+    isActive: true
+  });
+
+  const subS = await ctx.request('/api/notifications/subscribe', {
+    method: 'POST',
+    body: { productId: notifyDress._id, color: 'Maroon', size: 'S', email: 'waiter.s@example.com', name: 'Waiter S' }
+  });
+  const subL = await ctx.request('/api/notifications/subscribe', {
+    method: 'POST',
+    body: { productId: notifyDress._id, color: 'Maroon', size: 'L', email: 'waiter.l@example.com', name: 'Waiter L' }
+  });
+  assert.equal(subS.status, 200);
+  assert.equal(subL.status, 200);
+
+  // Admin saves product changing ONLY S from 0 to 2 (total stock was already 5 -> 7!)
+  const adminSave = await ctx.request(`/api/products/admin/${notifyDress._id}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: {
+      variants: JSON.stringify([
+        { size: 'S', color: 'Maroon', stock: 2 },
+        { size: 'M', color: 'Maroon', stock: 5 },
+        { size: 'L', color: 'Maroon', stock: 0 }
+      ])
+    }
+  });
+  assert.equal(adminSave.status, 200);
+
+  // Poll briefly for background dispatchWorker to delete S subscription after sending mock email
+  for (let i = 0; i < 20; i++) {
+    const remainingS = await NotificationSubscription.findOne({ product: notifyDress._id, 'variant.size': 'S' });
+    if (!remainingS) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  const stillWaitingS = await NotificationSubscription.findOne({ product: notifyDress._id, 'variant.size': 'S' });
+  const stillWaitingL = await NotificationSubscription.findOne({ product: notifyDress._id, 'variant.size': 'L' });
+  assert.equal(stillWaitingS, null);
+  assert.ok(stillWaitingL);
+  assert.equal(stillWaitingL.notified, false);
 });

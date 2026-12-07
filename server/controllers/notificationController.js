@@ -38,8 +38,8 @@ exports.subscribeBackInStock = async (req, res, next) => {
     }
 
     const variant = {
-      color: color || '',
-      size: size || ''
+      color: String(color || '').trim(),
+      size: String(size || '').trim()
     };
 
     // Upsert subscription
@@ -108,8 +108,8 @@ exports.checkSubscription = async (req, res, next) => {
     const subscription = await NotificationSubscription.findOne({
       email: email.toLowerCase(),
       product: productId,
-      'variant.color': color || '',
-      'variant.size': size || '',
+      'variant.color': String(color || '').trim(),
+      'variant.size': String(size || '').trim(),
       notified: false
     });
 
@@ -119,37 +119,96 @@ exports.checkSubscription = async (req, res, next) => {
   }
 };
 
-// Active restock jobs to prevent concurrent duplicate dispatch for the same product
-const activeRestockJobs = new Set();
+// Active restock subscription IDs to prevent concurrent duplicate dispatch for the same waitlist entry
+const activeRestockSubIds = new Set();
+const normVariantStr = (val) => String(val || '').trim().toLowerCase();
 
-// Helper: Notify all pending waitlisted customers for a product / variant one after another
-exports.notifyWaitlistedCustomers = async (productId, color = '', size = '', waitForCompletion = false) => {
+const matchesVariantRule = (subColor, subSize, targetColor, targetSize) => {
+  return (!subColor || !targetColor || subColor === targetColor) &&
+         (!subSize || !targetSize || subSize === targetSize);
+};
+
+// Helper: Notify eligible pending waitlisted customers for a product or specific restocked variant(s)
+exports.notifyWaitlistedCustomers = async (
+  productId,
+  color = '',
+  size = '',
+  waitForCompletion = false,
+  restockContext = null
+) => {
   try {
     const product = await Product.findById(productId);
     if (!product || (product.stock !== undefined && product.stock <= 0)) {
       return { notifiedCount: 0 };
     }
 
-    const prodKey = `${product._id.toString()}_${color || ''}_${size || ''}`;
-    if (activeRestockJobs.has(prodKey)) {
-      console.log(`ℹ️ [Restock Notification] Dispatch queue already actively running for "${product.title}"`);
-      return { notifiedCount: 0, message: 'Already processing' };
-    }
-
-    const query = {
+    const allPending = await NotificationSubscription.find({
       product: product._id,
       notified: false
-    };
-
-    if (color) query['variant.color'] = color;
-    if (size) query['variant.size'] = size;
-
-    const subscriptions = await NotificationSubscription.find(query).populate('user', 'name email phone');
-    if (!subscriptions || subscriptions.length === 0) {
+    }).populate('user', 'name email phone');
+    if (!allPending || allPending.length === 0) {
       return { notifiedCount: 0 };
     }
 
-    activeRestockJobs.add(prodKey);
+    const filterColor = normVariantStr(color);
+    const filterSize = normVariantStr(size);
+    const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
+    const inStockVariants = hasVariants
+      ? product.variants.filter((v) => (Number(v.stock) || 0) > 0)
+      : [];
+
+    const hasStockForSubscription = (sub) => {
+      const subCol = normVariantStr(sub.variant?.color);
+      const subSz = normVariantStr(sub.variant?.size);
+      if (!hasVariants || (!subCol && !subSz)) {
+        return (Number(product.stock) || 0) > 0;
+      }
+      return inStockVariants.some((v) =>
+        matchesVariantRule(subCol, subSz, normVariantStr(v.color), normVariantStr(v.size))
+      );
+    };
+
+    const restockedList = Array.isArray(restockContext?.restockedVariants)
+      ? restockContext.restockedVariants
+      : null;
+
+    const subscriptions = allPending.filter((sub) => {
+      if (activeRestockSubIds.has(sub._id.toString())) return false;
+
+      const subCol = normVariantStr(sub.variant?.color);
+      const subSz = normVariantStr(sub.variant?.size);
+
+      // If caller filtered explicitly by color/size (e.g. manual targeted notify)
+      if ((filterColor || filterSize) && !matchesVariantRule(subCol, subSz, filterColor, filterSize)) {
+        return false;
+      }
+
+      // Subscription must actually have sellable stock available now
+      if (!hasStockForSubscription(sub)) return false;
+
+      // When triggered automatically from an admin stock save/adjust, match strictly what just came back in stock
+      if (restockContext) {
+        if (!hasVariants || (!subCol && !subSz)) {
+          return Boolean(restockContext.becameInStockAtAll);
+        }
+        return Boolean(
+          restockedList &&
+            restockedList.some((rv) =>
+              matchesVariantRule(subCol, subSz, normVariantStr(rv.color), normVariantStr(rv.size))
+            )
+        );
+      }
+
+      return true;
+    });
+
+    if (subscriptions.length === 0) {
+      return { notifiedCount: 0 };
+    }
+
+    for (const sub of subscriptions) {
+      activeRestockSubIds.add(sub._id.toString());
+    }
 
     // Sequential, throttled worker that sends emails one after another
     const dispatchWorker = async () => {
@@ -159,6 +218,7 @@ exports.notifyWaitlistedCustomers = async (productId, color = '', size = '', wai
 
       for (let i = 0; i < subscriptions.length; i++) {
         const sub = subscriptions[i];
+        const subId = sub._id.toString();
         try {
           // Verify subscription is still pending in DB
           const currentSub = await NotificationSubscription.findById(sub._id);
@@ -189,6 +249,8 @@ exports.notifyWaitlistedCustomers = async (productId, color = '', size = '', wai
           failedCount++;
           console.error(`❌ [Restock Queue] Error delivering to ${sub.email}:`, subErr.message);
           await NotificationSubscription.findByIdAndDelete(sub._id).catch(() => {});
+        } finally {
+          activeRestockSubIds.delete(subId);
         }
 
         // Controlled throttle: Pause 800ms between each email to prevent server overload and SMTP rate limits
@@ -197,7 +259,6 @@ exports.notifyWaitlistedCustomers = async (productId, color = '', size = '', wai
         }
       }
 
-      activeRestockJobs.delete(prodKey);
       console.log(`🏁 [Restock Queue Finished] "${product.title}": ${successCount} sent, ${failedCount} failed (${subscriptions.length} total).`);
       return { notifiedCount: successCount, failedCount };
     };
@@ -208,7 +269,9 @@ exports.notifyWaitlistedCustomers = async (productId, color = '', size = '', wai
       // Run in the background without blocking the caller/server response
       dispatchWorker().catch((err) => {
         console.error('❌ [Restock Worker Error]:', err);
-        activeRestockJobs.delete(prodKey);
+        for (const sub of subscriptions) {
+          activeRestockSubIds.delete(sub._id.toString());
+        }
       });
       return { queued: true, notifiedCount: subscriptions.length };
     }

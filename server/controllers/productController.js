@@ -802,6 +802,46 @@ exports.createProduct = async (req, res, next) => {
   }
 };
 
+const normVariantKey = (v) =>
+  `${String(v?.color || '').trim().toLowerCase()}::${String(v?.size || '').trim().toLowerCase()}`;
+
+function snapshotVariantStocks(variants) {
+  const map = new Map();
+  if (Array.isArray(variants)) {
+    variants.forEach((v) => {
+      const k = normVariantKey(v);
+      map.set(k, Math.max(map.get(k) || 0, Number(v?.stock) || 0));
+    });
+  }
+  return map;
+}
+
+function triggerAutoRestockNotifications(product, prevStock, prevVariantStocks, contextLabel) {
+  const restockedVariants = [];
+  if (Array.isArray(product.variants)) {
+    product.variants.forEach((v) => {
+      const newVStock = Number(v?.stock) || 0;
+      const prevVStock = prevVariantStocks.get(normVariantKey(v)) || 0;
+      if (prevVStock <= 0 && newVStock > 0) {
+        restockedVariants.push({
+          color: String(v?.color || '').trim(),
+          size: String(v?.size || '').trim()
+        });
+      }
+    });
+  }
+  const becameInStockAtAll = prevStock <= 0 && (Number(product.stock) || 0) > 0;
+  if (becameInStockAtAll || restockedVariants.length > 0) {
+    const { notifyWaitlistedCustomers } = require('./notificationController');
+    notifyWaitlistedCustomers(product._id, '', '', false, {
+      becameInStockAtAll,
+      restockedVariants
+    }).catch((err) => {
+      console.error(`Error notifying waitlisted customers in ${contextLabel}:`, err.message);
+    });
+  }
+}
+
 // @desc    Update product with Cloudinary/3:4 processing and variants
 // @route   PUT /api/products/admin/:id
 exports.updateProduct = async (req, res, next) => {
@@ -810,6 +850,7 @@ exports.updateProduct = async (req, res, next) => {
     if (!product) return res.status(404).json({ message: 'Product not found' });
 
     const prevStock = product.stock || 0;
+    const prevVariantStocks = snapshotVariantStocks(product.variants);
     const { title, description, price, salePrice, category, subcategory, gender, hasSizes, sizes, colors, variants, colorImages, stock, tags, isFeatured, isActive, acceptCashOnDelivery, existingImages, gstRate } = req.body;
 
     if (price !== undefined) {
@@ -936,13 +977,8 @@ exports.updateProduct = async (req, res, next) => {
       details: { prevStock, newStock: product.stock }
     });
 
-    // If restocked from 0, automatically alert waitlisted customers!
-    if (prevStock <= 0 && product.stock > 0) {
-      const { notifyWaitlistedCustomers } = require('./notificationController');
-      notifyWaitlistedCustomers(product._id).catch(err => {
-        console.error('Error notifying waitlisted customers in updateProduct:', err.message);
-      });
-    }
+    // Automatically alert waitlisted customers if total stock or any specific variant went 0 -> >0
+    triggerAutoRestockNotifications(product, prevStock, prevVariantStocks, 'updateProduct');
 
     const populated = await Product.findById(product._id)
       .populate('category', 'name slug')
@@ -962,6 +998,7 @@ exports.updateStock = async (req, res, next) => {
     if (!product) return res.status(404).json({ message: 'Product not found' });
 
     const prevStock = product.stock || 0;
+    const prevVariantStocks = snapshotVariantStocks(product.variants);
 
     if (delta !== undefined) {
       product.stock = Math.max(0, (product.stock || 0) + Number(delta));
@@ -991,13 +1028,8 @@ exports.updateStock = async (req, res, next) => {
       details: { prevStock, newStock: product.stock }
     });
 
-    // If restocked from 0, automatically alert waitlisted customers!
-    if (prevStock <= 0 && product.stock > 0) {
-      const { notifyWaitlistedCustomers } = require('./notificationController');
-      notifyWaitlistedCustomers(product._id).catch(err => {
-        console.error('Error notifying waitlisted customers in updateStock:', err.message);
-      });
-    }
+    // Automatically alert waitlisted customers if total stock or any specific variant went 0 -> >0
+    triggerAutoRestockNotifications(product, prevStock, prevVariantStocks, 'updateStock');
 
     res.json({ stock: product.stock, message: 'Stock updated successfully' });
   } catch (error) {
