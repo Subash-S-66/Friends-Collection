@@ -504,4 +504,69 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   assert.ok(losers[0].json.refundId);
   const lastPieceAfter = await Product.findById(lastPiece._id);
   assert.equal(lastPieceAfter.stock, 0);
+
+  // 11. Variant concurrency bug regression: 2 buyers order Size S (stock: 1) simultaneously while M=1, L=2 exist
+  // Strictly 1 order succeeds, S becomes 0, M MUST remain 1 (never -1!)
+  const variantDress = await Product.create({
+    title: 'Variant Kurti Set',
+    slug: 'variant-kurti-set',
+    description: 'S/M/L stock test',
+    price: 1800,
+    images: ['https://example.com/kurti.jpg'],
+    category: umbCat._id,
+    gender: 'women',
+    stock: 4,
+    variants: [
+      { size: 'S', color: 'Maroon', stock: 1 },
+      { size: 'M', color: 'Maroon', stock: 1 },
+      { size: 'L', color: 'Maroon', stock: 2 }
+    ],
+    isActive: true
+  });
+  const [vc1, vc2] = await Promise.all([
+    ctx.request('/api/payment/create-order', {
+      method: 'POST',
+      body: {
+        items: [{ product: variantDress._id, quantity: 1, size: 'S', color: 'Maroon' }],
+        customer: { ...baseCustomer, phone: '9876503333', email: 'v1@example.com' }
+      }
+    }),
+    ctx.request('/api/payment/create-order', {
+      method: 'POST',
+      body: {
+        items: [{ product: variantDress._id, quantity: 1, size: 'S', color: 'Maroon' }],
+        customer: { ...baseCustomer, phone: '9876504444', email: 'v2@example.com' }
+      }
+    })
+  ]);
+  assert.equal(vc1.status, 200);
+  assert.equal(vc2.status, 200);
+
+  const vp1 = 'pay_var1_' + crypto.randomBytes(3).toString('hex');
+  const vp2 = 'pay_var2_' + crypto.randomBytes(3).toString('hex');
+  mockPayments.set(vp1, { id: vp1, order_id: vc1.json.razorpayOrderId, status: 'captured', amount: vc1.json.amount, currency: 'INR', method: 'upi' });
+  mockPayments.set(vp2, { id: vp2, order_id: vc2.json.razorpayOrderId, status: 'captured', amount: vc2.json.amount, currency: 'INR', method: 'upi' });
+
+  const [vv1, vv2] = await Promise.all([
+    ctx.request('/api/payment/verify', {
+      method: 'POST',
+      body: { razorpay_order_id: vc1.json.razorpayOrderId, razorpay_payment_id: vp1, razorpay_signature: signRazorpayPayment(vc1.json.razorpayOrderId, vp1) }
+    }),
+    ctx.request('/api/payment/verify', {
+      method: 'POST',
+      body: { razorpay_order_id: vc2.json.razorpayOrderId, razorpay_payment_id: vp2, razorpay_signature: signRazorpayPayment(vc2.json.razorpayOrderId, vp2) }
+    })
+  ]);
+
+  assert.equal([vv1, vv2].filter((r) => r.status === 200).length, 1);
+  assert.equal([vv1, vv2].filter((r) => r.status === 409 && r.json.autoRefunded === true).length, 1);
+
+  const updatedVariantDress = await Product.findById(variantDress._id);
+  const vS = updatedVariantDress.variants.find((v) => v.size === 'S');
+  const vM = updatedVariantDress.variants.find((v) => v.size === 'M');
+  const vL = updatedVariantDress.variants.find((v) => v.size === 'L');
+  assert.equal(vS.stock, 0);
+  assert.equal(vM.stock, 1);
+  assert.equal(vL.stock, 2);
+  assert.equal(updatedVariantDress.stock, 3);
 });

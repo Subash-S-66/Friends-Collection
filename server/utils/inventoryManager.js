@@ -4,6 +4,31 @@ const Product = require('../models/Product');
 const norm = (s) => (s || '').toString().trim().toLowerCase();
 
 /**
+ * Matches a variant subdocument deterministically: exact size+color match takes precedence
+ * over loose prefix/partial size matching so "S" can never match the wrong variant.
+ */
+function findMatchingVariant(variants, size = '', color = '') {
+  if (!Array.isArray(variants) || variants.length === 0) return null;
+  const itemSize = norm(size);
+  const itemColor = norm(color);
+
+  const exact = variants.find(
+    (v) =>
+      (!itemSize || norm(v.size) === itemSize) &&
+      (!itemColor || norm(v.color) === itemColor)
+  );
+  if (exact) return exact;
+
+  return (
+    variants.find(
+      (v) =>
+        (!itemSize || !v.size || norm(v.size) === itemSize || itemSize.startsWith(norm(v.size))) &&
+        (!itemColor || !v.color || norm(v.color) === itemColor)
+    ) || null
+  );
+}
+
+/**
  * Atomically deducts inventory for order items using MongoDB optimistic concurrency control.
  * Guarantees that if two customers attempt to purchase the final remaining inventory concurrently,
  * exactly one customer succeeds and the other receives a clear out-of-stock notification,
@@ -42,29 +67,35 @@ async function deductOrderStockAtomically(items) {
       };
     }
 
-    const itemSize = norm(item.size);
-    const itemColor = norm(item.color);
+    const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
+    const matchedVariant = hasVariants
+      ? findMatchingVariant(product.variants, item.size, item.color)
+      : null;
 
-    // Find variant if product has variants
-    let matchedVariant = null;
-    if (product.variants && product.variants.length > 0) {
-      matchedVariant = product.variants.find(
-        (v) =>
-          (!itemSize || !v.size || norm(v.size) === itemSize || itemSize.startsWith(norm(v.size))) &&
-          (!itemColor || !v.color || norm(v.color) === itemColor)
-      );
+    if (hasVariants && !matchedVariant) {
+      await rollbackStockDeduction(deductedItems);
+      return {
+        success: false,
+        failedItem: item,
+        error: `Selected option for "${product.title}" is currently unavailable.`
+      };
     }
 
     let updatedProduct = null;
 
     if (matchedVariant) {
-      // Atomic condition: product total stock >= qty AND the matched variant stock >= qty
+      // Atomic $elemMatch guarantees BOTH _id AND stock >= qty hold on the SAME variant element
+      // so MongoDB's positional $inc strictly decrements that exact matched variant (never a sibling size).
       updatedProduct = await Product.findOneAndUpdate(
         {
           _id: product._id,
           stock: { $gte: qty },
-          'variants._id': matchedVariant._id,
-          'variants.stock': { $gte: qty }
+          variants: {
+            $elemMatch: {
+              _id: matchedVariant._id,
+              stock: { $gte: qty }
+            }
+          }
         },
         {
           $inc: {
@@ -155,16 +186,7 @@ async function restoreOrderItemsAtomically(orderItems) {
     if (!item.product || !Number.isInteger(qty) || qty <= 0) continue;
     const prod = await Product.findById(item.product).select('_id variants');
     if (!prod) continue;
-    let matchedVariant = null;
-    if (Array.isArray(prod.variants) && prod.variants.length > 0) {
-      const itemSize = norm(item.size);
-      const itemColor = norm(item.color);
-      matchedVariant = prod.variants.find(
-        (v) =>
-          (!itemSize || !v.size || norm(v.size) === itemSize || itemSize.startsWith(norm(v.size))) &&
-          (!itemColor || !v.color || norm(v.color) === itemColor)
-      );
-    }
+    const matchedVariant = findMatchingVariant(prod.variants, item.size, item.color);
     entries.push({
       productId: prod._id,
       variantId: matchedVariant ? matchedVariant._id : null,
@@ -178,5 +200,6 @@ module.exports = {
   deductOrderStockAtomically,
   rollbackStockDeduction,
   restoreOrderItemsAtomically,
+  findMatchingVariant,
   norm
 };

@@ -10,7 +10,7 @@ const {
   deductOrderStockAtomically,
   rollbackStockDeduction,
   restoreOrderItemsAtomically,
-  norm
+  findMatchingVariant
 } = require('../utils/inventoryManager');
 const {
   buildVerifiedOrderPricing,
@@ -58,20 +58,13 @@ async function getEffectiveAvailableStock(productId, size = '', color = '') {
   const product = await Product.findById(productId);
   if (!product || product.isActive === false) return 0;
 
-  const targetSize = norm(size);
-  const targetColor = norm(color);
-
-  let baseStock = Number(product.stock) || 0;
-  if (product.variants && product.variants.length > 0) {
-    const v = product.variants.find(
-      (variant) =>
-        (!targetSize || !variant.size || norm(variant.size) === targetSize || targetSize.startsWith(norm(variant.size))) &&
-        (!targetColor || !variant.color || norm(variant.color) === targetColor)
-    );
-    if (v) baseStock = Number(v.stock) || 0;
+  if (Array.isArray(product.variants) && product.variants.length > 0) {
+    const v = findMatchingVariant(product.variants, size, color);
+    if (!v) return 0;
+    return Math.max(0, Math.min(Number(product.stock) || 0, Number(v.stock) || 0));
   }
 
-  return Math.max(0, baseStock);
+  return Math.max(0, Number(product.stock) || 0);
 }
 
 /**

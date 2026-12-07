@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Product = require('../models/Product');
 const Settings = require('../models/Settings');
 const securityConfig = require('../config/securityConfig');
-const { norm } = require('./inventoryManager');
+const { findMatchingVariant, norm } = require('./inventoryManager');
 const { normalizePhone, normalizeEmail, normalizeAddress } = require('./securityHelpers');
 
 /**
@@ -120,14 +120,7 @@ function resolveVariantImage(product, rawSize, rawColor, fallbackClientImage = '
   let resolved = '';
 
   if (Array.isArray(product.variants) && product.variants.length > 0) {
-    let match = product.variants.find((v) => {
-      const vSize = norm(v.size);
-      const vColor = norm(v.color);
-      return (
-        (!targetSize || !vSize || vSize === targetSize || targetSize.startsWith(vSize)) &&
-        (!targetColor || !vColor || vColor === targetColor)
-      );
-    });
+    let match = findMatchingVariant(product.variants, rawSize, rawColor);
     if (!match && targetSize) {
       match = product.variants.find((v) => {
         const vSize = norm(v.size);
