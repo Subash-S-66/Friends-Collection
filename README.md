@@ -3,19 +3,11 @@
 Modern full-stack e-commerce web platform for **Friends Collections**, Jamalia, Chennai.
 
 ## 🚀 Features
-- **Modern Responsive Storefront**: Curated collections for Women (Sarees, Kurtis, Western), Men (Shirts, T-Shirts, Trousers), and Accessories.
-- **Dynamic Shopping Cart & Checkout**: Real-time cart management, persistent storage, and WhatsApp order fulfillment.
-- **Admin Management Portal**: Complete dashboard for managing banners, categories, products, inventory, coupons, orders, and store settings.
-- **Mobile-First Experience**: Optimized swipeable grids, clean navigation drawer with smooth transitions, and instant access.
-- **Production Ready**: Configured for Render (Backend) and Vercel (Frontend).
-
----
-
-## 📚 Project & Security Documentation
-- [**Complete Site & API Documentation**](file:///c:/Users/subash/projects/loki/SITE_DOCUMENTATION.md) — Every storefront page, admin panel feature, backend route, database schema, and Vercel Mail Relay overview.
-- [**Security Guide (For Store Owners & Non-Programmers)**](file:///c:/Users/subash/projects/loki/SECURITY_GUIDE_FOR_USERS.md) — Plain-English explanation of fraud/bot/hacker protections and Admin Panel moderation tools.
-- [**Security Reference (For Developers)**](file:///c:/Users/subash/projects/loki/SECURITY_DEVELOPER_GUIDE.md) — Technical architecture, mitigations matrix, environment thresholds, and automated security tests.
-- [**Dedicated Mail Service (`mail-service/`)**](file:///c:/Users/subash/projects/loki/mail-service/README.md) — Standalone Vercel Nodemailer relay setup guide.
+- **Modern Responsive Storefront**: Curated collections for Women (Sarees, Kurtis, Western), Men (Shirts, T-Shirts, Trousers), and Accessories with typo-tolerant fuzzy search (`umbe` / `umberla` $\rightarrow$ `Umbrella`).
+- **Dynamic Shopping Cart & Checkout**: Real-time DB stock validation, Razorpay online payments (with idempotent drafts, webhooks & partial/full refunds), Cash on Delivery (risk-scored with Email OTP challenge when needed), and WhatsApp order assistance.
+- **Admin Management Portal**: Complete responsive dashboard for managing banners, categories, products, variants/inventory, email campaigns, orders, delivery moderation, and Tax Invoice settings.
+- **Security & Reliability Built-In**: Fail-closed auth/JWT/OTP configuration, strict CSP (no inline `script-src`) & HSTS headers, CSRF origin guard, bounded rate limiting, and standalone **`mail-service/`** Vercel Nodemailer relay with Brevo/Resend fallbacks.
+- **Production Ready**: Configured for Render (Backend) and Vercel (Frontend + Mail Relay).
 
 ---
 
@@ -46,16 +38,19 @@ Friends-Collection/
 │   ├── vercel.json      # Client-level Vercel SPA rewrite config
 │   └── package.json
 ├── server/              # Express + Node.js Backend API
-│   ├── config/          # MongoDB connection config
+│   ├── config/          # MongoDB & security config
 │   ├── controllers/     # API request handlers
-│   ├── middleware/      # Auth & rate-limiting middleware
+│   ├── middleware/      # Auth, upload & rate-limiting middleware
 │   ├── models/          # Mongoose data models
 │   ├── routes/          # Express route definitions
+│   ├── tests/           # Automated security & integration tests
+│   ├── utils/           # Fuzzy search, pricing, inventory, mailer, PDF & sanitization helpers
 │   ├── seed.js          # Database seed script
 │   └── server.js        # Express application entrypoint
+├── mail-service/        # Standalone Vercel Nodemailer SMTP relay (with Brevo/Resend fallback)
 ├── render.yaml          # Render Blueprint deployment config
-├── vercel.json          # Root Vercel deployment config
-├── .env.example         # Environment template
+├── vercel.json          # Root Vercel deployment & CSP/HSTS headers config
+├── .env.example         # Environment template (never commit real .env files)
 └── package.json         # Root scripts
 ```
 
@@ -131,6 +126,20 @@ npm run dev      # Starts Vite dev server at http://localhost:5173
 4. In **Environment Variables**:
    - Add `VITE_API_URL` with value: `https://friends-collection-api.onrender.com/api` *(use your Render URL + `/api`)*
 5. Click **Deploy**.
+
+---
+
+## 🧪 Tests & Verification
+```powershell
+# Server security, auth, payment/refund & unit tests (11 tests)
+cd server && npm test
+
+# Dedicated Vercel Mail Service tests
+cd ../mail-service && npm test
+
+# Client production bundle
+cd ../client && npm run build
+```
 
 ---
 

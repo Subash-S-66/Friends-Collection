@@ -30,7 +30,8 @@ Attackers sometimes use automated bots to place hundreds of fake **Cash on Deliv
 | **Paying ₹10 for a ₹2,000 Order** | Paying a smaller amount on another order and sending that payment receipt. | The server verifies the exact rupee/paise match against what was expected and blocks reusing one payment for multiple orders. |
 | **Fake Razorpay Webhooks / Replays** | Sending fake automated Razorpay notifications to mark unpaid orders as paid, or replaying a notification twice. | Every webhook must carry Razorpay's secret signature, and each notification ID is stored so duplicates can never run twice. |
 | **Race Condition / Overselling Last Dress** | Two shoppers click "Buy" at the exact same millisecond when only 1 dress is left in stock. | Stock deduction uses an atomic database lock—only **one** shopper wins the last piece, and the other gets a polite out-of-stock message. Stock is never oversold below zero. |
-| **Unauthorized Refunds** | A regular user trying to call a refund URL. | Refunds can **only** be triggered by a signed-in Store Admin (or from your Razorpay Dashboard). |
+| **Unauthorized Refunds & Partial Refunds** | A regular user trying to call a refund URL, or a partial refund accidentally cancelling the whole order. | Refunds can **only** be triggered by a signed-in Store Admin (or from your Razorpay Dashboard). **Partial refunds** record only the refunded amount without cancelling active orders or wrongly putting dresses back into stock, while full refunds cancel and restore stock cleanly once. |
+| **Database-Safe Typo-Tolerant Search** | Attackers typing giant nonsense searches (`((a+)+)+`) to slow down or crash the database while shoppers just want spelling forgiveness (`umbe` / `umberla` $\rightarrow$ `Umbrella`). | Search runs against an optimized cached catalog index with strict regex escaping and length limits, so honest spelling mistakes find the right dress instantly without overloading your server or database. |
 
 ---
 
@@ -45,10 +46,14 @@ Attackers sometimes use automated bots to place hundreds of fake **Cash on Deliv
   - Resetting a password logs out all older browser/phone sessions automatically.
   - Attackers cannot tell whether someone else's email has an account on your site when checking Register or Forgot Password.
   - Daily email quotas stop spammers from burning your email sending credits.
-- **Customer Privacy & Anti-Scraping**:
-  - Anyone opening an order tracking page without signing in or verifying the billing phone number sees **masked** contact details (`****` for address/phone/name).
-  - Full PDF invoices can only be downloaded by the signed-in owner, the verified phone holder, or an Admin.
+- **Customer Privacy, No Phone-Number Hijacking & Anti-Scraping**:
+  - Anyone opening an order tracking page without signing in or verifying the order ID + billing phone number sees **masked** contact details (`****` for address/phone/name).
+  - Signed-in shoppers can only look up or cancel orders that belong to their own **account ID or verified email**—someone else cannot attach an unverified mobile number to view, invoice-download, or cancel another customer's order (and **no mobile SMS OTP is required**).
+  - Full PDF invoices can only be downloaded by the signed-in owner (by account/verified email), a guest presenting the matching Order ID + billing phone, or an Admin.
   - Only **real image files** (`.jpg`, `.png`, `.webp`, `.gif`) pass upload checks—fake files like scripts disguised as photos are blocked automatically.
+- **Browser & Script Protection (CSP + HSTS + 90-Day Audit Cleanup)**:
+  - Your storefront enforces strict **Content Security Policy (CSP)** (blocking unauthorized inline scripts and third-party framing/clickjacking) and **HTTPS HSTS** headers.
+  - Security audit logs automatically rotate after **90 days** so old logs never fill up your database.
 
 ---
 
@@ -64,7 +69,7 @@ Attackers sometimes use automated bots to place hundreds of fake **Cash on Deliv
 3. **Hide Departments Instantly ([Admin → Dashboard](./client/src/admin/Dashboard.jsx) / Settings)**:
    - Turn Women, Men, or Kids studios ON/OFF across the entire storefront.
 4. **Authorized Tax Invoice Signature ([Admin → Tax Invoice Settings](./client/src/admin/InvoiceSettingsManager.jsx))**:
-   - Changing or removing the authorized invoice signature requires a **6-digit Admin Email OTP**.
+   - Changing or removing the authorized invoice signature requires a **6-digit Admin Email OTP**. Even general invoice settings saves (`PUT /api/settings/admin/invoiceSettings`) are blocked on the server from altering the saved signature without that Email OTP.
 5. **Works Smoothly on Phone, Tablet & Laptop**:
    - Every Admin manager keeps your full laptop/desktop layout while automatically switching wide tables into clean mobile/tablet cards on smaller screens.
 
