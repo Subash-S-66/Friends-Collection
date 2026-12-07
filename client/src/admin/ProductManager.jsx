@@ -2151,13 +2151,13 @@ const ProductManager = () => {
 
       {/* Add / Edit Product Modal with Multi-Image Preview & Variant Stock Builder */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 animate-fade-in backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-4xl w-full shadow-2xl flex flex-col max-h-[92vh] overflow-hidden border border-neutral-200/80">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 animate-fade-in backdrop-blur-xs">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-4xl w-full shadow-2xl flex flex-col max-h-[92dvh] sm:max-h-[92vh] overflow-hidden border border-neutral-200/80">
             {/* Fixed Header with Pinned Close "X" Button */}
-            <div className="sticky top-0 z-30 flex items-center justify-between px-6 py-4 sm:px-8 sm:py-5 border-b border-neutral-100 bg-white/95 backdrop-blur-md shrink-0">
-              <div>
+            <div className="sticky top-0 z-30 flex items-center justify-between gap-3 px-4 py-3.5 sm:px-8 sm:py-5 border-b border-neutral-100 bg-white/95 backdrop-blur-md shrink-0">
+              <div className="min-w-0">
                 <span className="text-xs uppercase font-bold text-accent-700 tracking-wider">Catalog Studio</span>
-                <h3 className="font-serif text-xl sm:text-2xl font-bold text-neutral-900">
+                <h3 className="font-serif text-lg sm:text-2xl font-bold text-neutral-900 truncate">
                   {editingProduct ? 'Edit Dress & Variant Stocks' : 'Add New Dress with Variants'}
                 </h3>
               </div>
@@ -2172,7 +2172,7 @@ const ProductManager = () => {
             </div>
 
             {/* Scrollable Form Body */}
-            <div className="overflow-y-auto p-6 sm:p-8 space-y-6 flex-1">
+            <div className="overflow-y-auto overflow-x-hidden p-4 sm:p-8 space-y-6 flex-1 min-w-0">
               <form onSubmit={handleSubmit} className="space-y-6">
               {/* Basic Info */}
               <div className="space-y-4">
@@ -2936,10 +2936,10 @@ const ProductManager = () => {
               </div>
 
               {/* Variant Stock Builder (Color + Size + Stock) */}
-              <div className="p-5 rounded-2xl bg-white border border-neutral-200 space-y-4">
+              <div className="p-3.5 sm:p-5 rounded-2xl bg-white border border-neutral-200 space-y-4 min-w-0">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-neutral-100 gap-2">
-                  <div>
-                    <h4 className="text-xs font-bold text-neutral-900 uppercase tracking-wider flex items-center gap-2">
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-bold text-neutral-900 uppercase tracking-wider flex flex-wrap items-center gap-2">
                       <span>Variant-Level Inventory & Sizing</span>
                       {hasSizes && gender === 'kids' && (
                         <span className="text-[10px] bg-amber-100 text-amber-800 font-extrabold px-2 py-0.5 rounded-full border border-amber-300">
@@ -3154,14 +3154,14 @@ const ProductManager = () => {
                 )}
 
                 {/* Quick Add Color & Auto-Generate Sizes Feature */}
-                <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/80 via-cream-light to-amber-50/60 border border-amber-200/90 space-y-2">
+                <div className="p-3 sm:p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/80 via-cream-light to-amber-50/60 border border-amber-200/90 space-y-2 min-w-0">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <span className="text-sm">🎨</span>
                       <span className="text-xs font-bold text-neutral-900 uppercase tracking-wider">
                         {hasSizes ? 'Quick Add Color & Auto-Generate Sizes' : 'Quick Add Color Variant'}
                       </span>
-                      <span className="text-[10px] bg-amber-200 text-amber-900 font-extrabold px-2 py-0.5 rounded-full border border-amber-300">
+                      <span className="text-[10px] bg-amber-200 text-amber-900 font-extrabold px-2 py-0.5 rounded-full border border-amber-300 max-w-full break-words">
                         {hasSizes
                           ? `${referenceSizes.length} sizes present (${referenceSizes.join(', ')})`
                           : '1 Variant per Color (No Size)'}
@@ -3174,7 +3174,7 @@ const ProductManager = () => {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                     <input
                       type="text"
                       placeholder="Type new color (e.g. Red, Royal Blue, Olive Green)..."
@@ -3186,13 +3186,13 @@ const ProductManager = () => {
                           handleAutoGenerateForColor(quickColorInput);
                         }
                       }}
-                      className="flex-1 px-3.5 py-2 rounded-xl border border-neutral-300 bg-white text-xs text-neutral-900 placeholder:text-neutral-400 focus:ring-2 focus:ring-primary font-medium"
+                      className="w-full sm:flex-1 min-w-0 px-3.5 py-2 rounded-xl border border-neutral-300 bg-white text-xs text-neutral-900 placeholder:text-neutral-400 focus:ring-2 focus:ring-primary font-medium"
                     />
                     <button
                       type="button"
                       onClick={() => handleAutoGenerateForColor(quickColorInput)}
                       disabled={!quickColorInput.trim()}
-                      className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-dark text-white text-xs font-bold transition-all shadow-xs disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer flex items-center gap-1.5"
+                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-primary hover:bg-primary-dark text-white text-xs font-bold transition-all shadow-xs disabled:opacity-40 disabled:cursor-not-allowed sm:whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
                     >
                       <span>{hasSizes ? `⚡ Auto-Generate ${referenceSizes.length} Sizes` : '⚡ Add Color Variant'}</span>
                     </button>
@@ -3200,7 +3200,7 @@ const ProductManager = () => {
                 </div>
 
                 {/* Variant Table */}
-                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                <div className="space-y-2 sm:max-h-64 sm:overflow-y-auto overflow-x-hidden pr-0.5 sm:pr-1">
                   {variants.map((v, idx) => {
                     const isStockEmpty = v.stock === '' || v.stock === null || v.stock === undefined || String(v.stock).trim() === '';
                     const colTrimmed = (v.color || '').trim();
@@ -3220,15 +3220,15 @@ const ProductManager = () => {
 
                     return (
                       <div key={idx} className="space-y-1.5">
-                        <div className={`flex items-center gap-2 text-xs p-1 rounded-xl transition-all ${
-                          isStockEmpty ? 'bg-red-50/50 ring-1 ring-red-300' : 'bg-transparent'
+                        <div className={`flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs p-1.5 sm:p-1 rounded-xl border sm:border-0 border-neutral-200/80 transition-all ${
+                          isStockEmpty ? 'bg-red-50/50 ring-1 ring-red-300' : 'bg-neutral-50/40 sm:bg-transparent'
                         }`}>
                           <input
                             type="text"
                             placeholder="Color (e.g. Red, Navy)"
                             value={v.color}
                             onChange={(e) => handleVariantChange(idx, 'color', e.target.value)}
-                            className="flex-1 min-w-[100px] px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 font-medium"
+                            className="flex-1 min-w-[120px] sm:min-w-[100px] px-3 py-2 rounded-xl border border-neutral-200 bg-white sm:bg-neutral-50 font-medium"
                           />
                           {hasSizes ? (
                             <select
@@ -3250,7 +3250,7 @@ const ProductManager = () => {
                                   handleVariantChange(idx, 'size', e.target.value);
                                 }
                               }}
-                              className="w-24 px-2 py-2 rounded-xl border border-neutral-200 bg-neutral-50 font-bold shrink-0"
+                              className="w-20 sm:w-24 px-2 py-2 rounded-xl border border-neutral-200 bg-white sm:bg-neutral-50 font-bold shrink-0"
                             >
                               {availableSizes.map((s) => (
                                 <option key={s} value={s}>{s}</option>
@@ -3274,7 +3274,7 @@ const ProductManager = () => {
                               className={`w-20 px-2 py-2 rounded-xl font-bold text-center border transition-all ${
                                 isStockEmpty
                                   ? 'border-red-400 bg-white text-red-900 placeholder:text-red-400 ring-2 ring-red-300'
-                                  : 'border-neutral-200 bg-neutral-50 text-neutral-900'
+                                  : 'border-neutral-200 bg-white sm:bg-neutral-50 text-neutral-900'
                               }`}
                             />
                             {isStockEmpty && (
@@ -3288,7 +3288,7 @@ const ProductManager = () => {
                             placeholder="SKU"
                             value={v.sku || ''}
                             onChange={(e) => handleVariantChange(idx, 'sku', e.target.value)}
-                            className="w-24 px-2 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-[11px] font-mono shrink-0"
+                            className="flex-1 min-w-[90px] sm:flex-none sm:w-24 px-2 py-2 rounded-xl border border-neutral-200 bg-white sm:bg-neutral-50 text-[11px] font-mono shrink-0"
                           />
 
                           {/* Variant Photo Trigger: Opens Custom Photo Popup Modal */}
@@ -3354,8 +3354,8 @@ const ProductManager = () => {
 
                         {/* Inline Prompt: When typing a color that is missing sizes */}
                         {showColorPrompt && (
-                          <div className="ml-1 mr-1 p-2 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
-                            <div className="flex items-center gap-1.5 text-xs text-amber-950 font-medium">
+                          <div className="mx-0.5 sm:mx-1 p-2.5 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-amber-950 font-medium min-w-0">
                               <span className="text-amber-600 font-bold">💡 Auto-Generate:</span>
                               <span>
                                 Color <strong>"{colTrimmed}"</strong> has {referenceSizes.length - missingSizes.length} of {referenceSizes.length} sizes.
@@ -3364,7 +3364,7 @@ const ProductManager = () => {
                             <button
                               type="button"
                               onClick={() => handleAutoGenerateForColor(colTrimmed)}
-                              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shadow-xs whitespace-nowrap cursor-pointer flex items-center gap-1 transition-transform hover:scale-105"
+                              className="w-full sm:w-auto px-3 py-1.5 sm:py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shadow-xs sm:whitespace-nowrap cursor-pointer flex items-center justify-center gap-1 sm:transition-transform sm:hover:scale-105 shrink-0 text-center"
                             >
                               <span>⚡ Auto-Generate Remaining {missingSizes.length} Size{missingSizes.length > 1 ? 's' : ''} ({missingSizes.join(', ')})</span>
                             </button>
@@ -3405,7 +3405,7 @@ const ProductManager = () => {
               </div>
 
               {/* Submit Buttons */}
-              <div className="pt-4 flex items-center justify-end gap-3 border-t border-neutral-100">
+              <div className="pt-4 flex flex-wrap items-center justify-end gap-3 border-t border-neutral-100">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
