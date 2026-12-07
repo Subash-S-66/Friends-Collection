@@ -135,4 +135,26 @@ test('Auth & OTP Security: hashed OTPs, cooldown, attempt lock, non-enumeration 
     headers: { Authorization: `Bearer ${freshJwt}` }
   });
   assert.equal(adminOrdersUser.status, 403);
+
+  // 9. Admin login works with BOTH dotted Gmail address (dots preserved!) and 'admin' username
+  await User.create({
+    name: 'Admin Dotted',
+    email: 'friends.testadmin06@gmail.com',
+    password: 'AdminLoginPass!2026',
+    role: 'admin',
+    isVerified: true
+  });
+  const dottedLogin = await ctx.request('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'friends.testadmin06@gmail.com', password: 'AdminLoginPass!2026' }
+  });
+  assert.equal(dottedLogin.status, 200);
+  assert.equal(dottedLogin.json.user.role, 'admin');
+
+  const usernameLogin = await ctx.request('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'admin', password: 'AdminLoginPass!2026' }
+  });
+  assert.equal(usernameLogin.status, 200);
+  assert.equal(usernameLogin.json.user.role, 'admin');
 });

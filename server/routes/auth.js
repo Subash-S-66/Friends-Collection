@@ -41,9 +41,10 @@ router.post(
   registerLimiter,
   otpSendIpHourlyLimiter,
   [
-    body('name').trim().isLength({ min: 1, max: 100 }).withMessage('Name is required (max 100 characters)'),
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('name').isString().trim().isLength({ min: 1, max: 100 }).withMessage('Name is required (max 100 characters)'),
+    body('email').isString().trim().isEmail().toLowerCase().withMessage('Valid email is required'),
     body('password')
+      .isString()
       .isLength({ min: securityConfig.auth.minPasswordLength, max: securityConfig.auth.maxPasswordLength })
       .withMessage(`Password must be ${securityConfig.auth.minPasswordLength}-${securityConfig.auth.maxPasswordLength} characters`)
   ],
@@ -54,8 +55,9 @@ router.post(
   '/login',
   loginLimiter,
   [
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('email').isString().trim().notEmpty().withMessage('Valid email or username is required'),
     body('password')
+      .isString()
       .notEmpty()
       .isLength({ max: securityConfig.auth.maxPasswordLength })
       .withMessage('Password is required')
