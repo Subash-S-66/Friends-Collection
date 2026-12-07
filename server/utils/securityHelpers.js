@@ -221,6 +221,48 @@ const maskEmail = (email) => {
   return `${s[0]}***${s.slice(idx - 1)}`;
 };
 
+const isTrustedClientOrigin = (rawOrigin) => {
+  if (!rawOrigin || typeof rawOrigin !== 'string') return true;
+  let parsed;
+  try {
+    parsed = new URL(rawOrigin.trim());
+  } catch {
+    return false;
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'localhost' || hostname === '127.0.0.1') {
+    return true;
+  }
+
+  // Exact match against configured CLIENT_URL and comma-separated ALLOWED_ORIGINS
+  const rawConfigured = [
+    process.env.CLIENT_URL || '',
+    ...(process.env.ALLOWED_ORIGINS || '').split(',')
+  ]
+    .map((s) => s.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+
+  for (const entry of rawConfigured) {
+    try {
+      const normalized = entry.includes('://') ? entry : `https://${entry}`;
+      const u = new URL(normalized);
+      if (u.hostname.toLowerCase() === hostname) {
+        return true;
+      }
+    } catch {
+      // ignore malformed env entries
+    }
+  }
+
+  // Allow production and Vercel preview/branch deployments for Friends Collection
+  if (/^friends-collection[a-z0-9-]*\.vercel\.app$/i.test(hostname)) {
+    return true;
+  }
+
+  return false;
+};
+
 module.exports = {
   normalizePhone,
   normalizePincode,
@@ -235,5 +277,6 @@ module.exports = {
   escapeRegex,
   parsePagination,
   maskPhone,
-  maskEmail
+  maskEmail,
+  isTrustedClientOrigin
 };

@@ -14,6 +14,7 @@ const connectDB = require('./config/db');
 const securityConfig = require('./config/securityConfig');
 const errorHandler = require('./middleware/errorHandler');
 const { generalLimiter } = require('./middleware/rateLimiter');
+const { isTrustedClientOrigin } = require('./utils/securityHelpers');
 
 // Connect to MongoDB when run directly (test suites manage isolated DB connections)
 if (require.main === module && process.env.NODE_ENV !== 'test') {
@@ -47,31 +48,14 @@ app.use((req, res, next) => {
   next();
 });
 
-// CORS Configuration
-const clientUrlClean = process.env.CLIENT_URL ? process.env.CLIENT_URL.replace(/\/$/, '') : null;
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'http://localhost:3000',
-  clientUrlClean
-].filter(Boolean);
-
+// CORS Configuration (denies untrusted origins cleanly via callback(null, false) without throwing 500 stack traces)
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin) || /^http:\/\/localhost:\d+$/.test(origin)) {
+    if (!origin || isTrustedClientOrigin(origin)) {
       return callback(null, true);
     }
-    try {
-      const parsedUrl = new URL(origin);
-      const hostname = parsedUrl.hostname;
-      const clientHost = clientUrlClean ? new URL(clientUrlClean).hostname : 'friends-collection.vercel.app';
-      if (hostname === clientHost || hostname === 'friends-collection.vercel.app') {
-        return callback(null, true);
-      }
-    } catch (e) {
-      // invalid URL format
-    }
-    return callback(new Error('Not allowed by CORS'));
+    console.warn(`[CORS] Rejected untrusted origin: ${String(origin).slice(0, 120)}`);
+    return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],

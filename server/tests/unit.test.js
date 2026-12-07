@@ -14,7 +14,8 @@ const {
   sanitizeCampaignHtml,
   sanitizeHttpUrl,
   escapeRegex,
-  parsePagination
+  parsePagination,
+  isTrustedClientOrigin
 } = require('../utils/securityHelpers');
 const { hasValidImageMagicBytes } = require('../middleware/upload');
 
@@ -65,6 +66,12 @@ test('Unit Security Helpers: OTP HMAC hashing, CRLF stripping, ReDoS & XSS sanit
   const p = parsePagination({ page: '-5', limit: '99999' }, { defaultLimit: 20, maxLimit: 100 });
   assert.equal(p.page, 1);
   assert.equal(p.limit, 100);
+
+  assert.equal(isTrustedClientOrigin('https://friends-collection.vercel.app'), true);
+  assert.equal(isTrustedClientOrigin('https://friends-collection-git-main-team.vercel.app'), true);
+  assert.equal(isTrustedClientOrigin('http://localhost:5173'), true);
+  assert.equal(isTrustedClientOrigin('https://evil-phisher.vercel.app'), false);
+  assert.equal(isTrustedClientOrigin('https://attacker.com'), false);
 });
 
 test('Unit Upload Guard: validates real image magic bytes and rejects disguised files', () => {

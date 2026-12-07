@@ -31,7 +31,8 @@ const {
   parsePagination,
   sanitizeHttpUrl,
   maskPhone,
-  maskEmail
+  maskEmail,
+  isTrustedClientOrigin
 } = require('../utils/securityHelpers');
 const { logAudit } = require('../utils/auditLogger');
 const { sendVerificationTokenEmail } = require('../utils/emailService');
@@ -218,15 +219,8 @@ exports.placeOrder = async (req, res, next) => {
     const rawIdempotencyKey = (req.body.idempotencyKey || req.headers['x-idempotency-key'] || '').toString().trim();
 
     // 0. Guard untrusted cross-origin browser requests when Origin/Referer header is supplied
-    const clientUrlClean = process.env.CLIENT_URL ? process.env.CLIENT_URL.replace(/\/$/, '').toLowerCase() : null;
-    const origin = (req.headers.origin || req.headers.referer || '').toLowerCase();
-    const isLocal = origin.includes('localhost') || origin.includes('127.0.0.1');
-    const isTrustedOrigin =
-      isLocal ||
-      (clientUrlClean && origin.startsWith(clientUrlClean)) ||
-      origin.includes('friends-collection.vercel.app');
-
-    if (origin && !isTrustedOrigin) {
+    const originHeader = req.headers.origin || req.headers.referer || '';
+    if (originHeader && !isTrustedClientOrigin(originHeader)) {
       await logAudit({ req, action: 'ORDER_BLOCKED_ORIGIN', targetType: 'order', status: 'blocked' });
       return res.status(403).json({
         message: 'Order creation rejected: unauthorized request source.'
