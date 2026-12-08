@@ -123,6 +123,9 @@ export const getImageUrl = (path, fallback = '/fallback-product-1.jpg', width = 
     ) {
       return BANNER_FALLBACK;
     }
+    if (cleanBanner.startsWith('blob:') || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(cleanBanner)) {
+      return cleanBanner;
+    }
     if (cleanBanner.startsWith('http://') || cleanBanner.startsWith('https://')) {
       return optimizeCloudinary(cleanBanner, width || 1600);
     }
@@ -153,6 +156,9 @@ export const getImageUrl = (path, fallback = '/fallback-product-1.jpg', width = 
   // Prevent store logo from being used as a product photo or banner
   if (clean.includes('logo.png') && !fallback.includes('logo')) {
     return effectiveFallback;
+  }
+  if (clean.startsWith('blob:') || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(clean)) {
+    return clean;
   }
   if (clean.startsWith('http://') || clean.startsWith('https://')) {
     return optimizeCloudinary(clean, width || 800);
