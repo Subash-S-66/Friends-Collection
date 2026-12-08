@@ -11,9 +11,10 @@ const ALLOWED_EXTENSIONS = new Set([
   '.tif', '.tiff'
 ]);
 const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg', 'image/jpg', 'image/pjpeg',
+  'image/jpeg', 'image/jpg', 'image/pjpeg', 'image/jfif',
   'image/png', 'image/webp', 'image/gif',
-  'image/avif', 'image/heic', 'image/heif',
+  'image/avif', 'image/avif-sequence',
+  'image/heic', 'image/heic-sequence', 'image/heif',
   'image/tiff', 'image/x-tiff'
 ]);
 const ALLOWED_SHARP_FORMATS = new Set(['jpeg', 'png', 'webp', 'gif', 'heif', 'avif', 'tiff']);
