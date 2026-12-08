@@ -15,7 +15,9 @@ import {
   HiOutlineViewGrid,
   HiOutlineChevronRight,
   HiOutlineAdjustments,
-  HiOutlineInformationCircle
+  HiOutlineInformationCircle,
+  HiOutlineCursorClick,
+  HiOutlinePlus
 } from 'react-icons/hi';
 import toast from 'react-hot-toast';
 import API from '../utils/api';
@@ -27,19 +29,31 @@ const DEFAULT_CURATION_STATE = {
     mode: 'default', // 'default' | 'custom'
     title: 'Shop by Department & Category',
     subtitle: 'Explore Collections',
-    selectedCategoryIds: []
+    selectedCategoryIds: [],
+    ctaText: 'Explore All Categories in Boutique',
+    ctaResultType: 'default',
+    ctaLink: '/shop',
+    ctaProductIds: []
   },
   trendingSection: {
     mode: 'default',
     title: 'Trending This Season',
     subtitle: 'Handpicked Favorites',
-    selectedProductIds: []
+    selectedProductIds: [],
+    ctaText: 'View All Trending',
+    ctaResultType: 'default',
+    ctaLink: '/shop?tag=trending',
+    ctaProductIds: []
   },
   newArrivalsSection: {
     mode: 'default',
     title: 'New Arrivals',
     subtitle: 'Fresh Drops',
-    selectedProductIds: []
+    selectedProductIds: [],
+    ctaText: 'Explore All Fresh In',
+    ctaResultType: 'default',
+    ctaLink: '/shop?sort=newest',
+    ctaProductIds: []
   }
 };
 
@@ -52,6 +66,8 @@ const SECTIONS = [
     desc: 'Boutique collections organized across Women, Men, Kids, and Unisex departments',
     defaultTitle: 'Shop by Department & Category',
     defaultSubtitle: 'Explore Collections',
+    defaultCtaText: 'Explore All Categories in Boutique',
+    defaultCtaLink: '/shop',
     minRequired: 2
   },
   {
@@ -62,6 +78,8 @@ const SECTIONS = [
     desc: 'Customer favorites, bestsellers, and festive highlights (strictly 8 products)',
     defaultTitle: 'Trending This Season',
     defaultSubtitle: 'Handpicked Favorites',
+    defaultCtaText: 'View All Trending',
+    defaultCtaLink: '/shop?tag=trending',
     exactRequired: 8
   },
   {
@@ -72,9 +90,34 @@ const SECTIONS = [
     desc: 'Fresh boutique drops and newest seasonal arrivals (strictly 8 products)',
     defaultTitle: 'New Arrivals',
     defaultSubtitle: 'Fresh Drops',
+    defaultCtaText: 'Explore All Fresh In',
+    defaultCtaLink: '/shop?sort=newest',
     exactRequired: 8
   }
 ];
+
+const parseCtaFilterLink = (rawLink = '/shop') => {
+  const qsIdx = String(rawLink).indexOf('?');
+  const params = new URLSearchParams(qsIdx >= 0 ? String(rawLink).slice(qsIdx + 1) : '');
+  return {
+    gender: params.get('gender') || '',
+    category: params.get('category') || '',
+    tag: params.get('tag') || '',
+    inStock: params.get('inStock') === 'true',
+    sort: params.get('sort') || ''
+  };
+};
+
+const buildCtaFilterLink = (filters) => {
+  const params = new URLSearchParams();
+  if (filters.gender) params.set('gender', filters.gender);
+  if (filters.category) params.set('category', filters.category);
+  if (filters.tag && filters.tag.trim()) params.set('tag', filters.tag.trim());
+  if (filters.inStock) params.set('inStock', 'true');
+  if (filters.sort) params.set('sort', filters.sort);
+  const qs = params.toString();
+  return qs ? `/shop?${qs}` : '/shop';
+};
 
 export default function HomepageCurationManager() {
   const { confirm } = useConfirm();
@@ -98,6 +141,7 @@ export default function HomepageCurationManager() {
   const [prodDepartmentFilter, setProdDepartmentFilter] = useState('all');
   const [prodCategoryFilter, setProdCategoryFilter] = useState('all');
   const [prodSearchTerm, setProdSearchTerm] = useState('');
+  const [ctaProdSearchTerm, setCtaProdSearchTerm] = useState('');
 
   // Fetch initial settings, all categories, and products
   useEffect(() => {
@@ -253,6 +297,30 @@ export default function HomepageCurationManager() {
       }
     }
 
+    // 4. Section Action Button Validation
+    SECTIONS.forEach((secDef) => {
+      const secData = curation[secDef.id] || {};
+      if (secData.ctaResultType === 'custom_products' && secDef.type === 'products') {
+        if (!Array.isArray(secData.ctaProductIds) || secData.ctaProductIds.length === 0) {
+          errors.push({
+            sectionId: secDef.id,
+            sectionName: secDef.name,
+            message: `Select at least 1 product for the "${secDef.name}" button destination (or switch button mode).`
+          });
+        }
+      }
+      if (secData.ctaResultType === 'filter') {
+        const trimmedLink = String(secData.ctaLink || '').trim();
+        if (!trimmedLink.startsWith('/shop')) {
+          errors.push({
+            sectionId: secDef.id,
+            sectionName: secDef.name,
+            message: `Custom filter link for "${secDef.name}" must start with /shop.`
+          });
+        }
+      }
+    });
+
     return errors;
   }, [curation]);
 
@@ -299,17 +367,85 @@ export default function HomepageCurationManager() {
     }));
   };
 
-  // Reset section text to boutique default
+  // Reset section text and action button settings to boutique default
   const handleResetSectionDefaults = (sectionDef) => {
     setCuration((prev) => ({
       ...prev,
       [sectionDef.id]: {
         ...prev[sectionDef.id],
         title: sectionDef.defaultTitle,
-        subtitle: sectionDef.defaultSubtitle
+        subtitle: sectionDef.defaultSubtitle,
+        ctaText: sectionDef.defaultCtaText,
+        ctaResultType: 'default',
+        ctaLink: sectionDef.defaultCtaLink,
+        ctaProductIds: []
       }
     }));
-    toast.success(`Reset titles to boutique defaults for "${sectionDef.name}"`);
+    toast.success(`Reset titles & button to boutique defaults for "${sectionDef.name}"`);
+  };
+
+  // Update CTA filter builder helper field
+  const handleCtaFilterChange = (sectionId, field, value) => {
+    setCuration((prev) => {
+      const current = prev[sectionId] || {};
+      const parsed = parseCtaFilterLink(current.ctaLink || '/shop');
+      const nextFilters = { ...parsed, [field]: value };
+      return {
+        ...prev,
+        [sectionId]: {
+          ...current,
+          ctaLink: buildCtaFilterLink(nextFilters)
+        }
+      };
+    });
+  };
+
+  // Toggle product inside CTA custom product list (max 50)
+  const handleToggleCtaProduct = (sectionId, productId) => {
+    const strId = String(productId);
+    setCuration((prev) => {
+      const currentList = [...(prev[sectionId]?.ctaProductIds || [])].map(String);
+      const exists = currentList.includes(strId);
+      if (exists) {
+        return {
+          ...prev,
+          [sectionId]: {
+            ...prev[sectionId],
+            ctaProductIds: currentList.filter((id) => id !== strId)
+          }
+        };
+      }
+      if (currentList.length >= 50) {
+        toast.error('Maximum 50 products allowed for a custom button collection.');
+        return prev;
+      }
+      return {
+        ...prev,
+        [sectionId]: {
+          ...prev[sectionId],
+          ctaProductIds: [...currentList, strId]
+        }
+      };
+    });
+  };
+
+  // Move product inside CTA custom product list
+  const handleMoveCtaProduct = (sectionId, index, direction) => {
+    setCuration((prev) => {
+      const list = [...(prev[sectionId]?.ctaProductIds || [])];
+      const target = direction === 'up' ? index - 1 : index + 1;
+      if (target < 0 || target >= list.length) return prev;
+      const tmp = list[index];
+      list[index] = list[target];
+      list[target] = tmp;
+      return {
+        ...prev,
+        [sectionId]: {
+          ...prev[sectionId],
+          ctaProductIds: list
+        }
+      };
+    });
   };
 
   // Reorder display position (Move Up / Down)
@@ -839,6 +975,300 @@ export default function HomepageCurationManager() {
                 className="w-full px-4 py-2.5 rounded-xl border border-neutral-200 text-xs text-neutral-800 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all font-medium"
               />
             </div>
+          </div>
+
+          {/* Section Action Button & Destination Customizer */}
+          <div className="pt-4 border-t border-neutral-200/70 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HiOutlineCursorClick className="w-4 h-4 text-primary" />
+                <span className="text-xs font-bold text-neutral-800">Section Action Button & Results When Tapped</span>
+              </div>
+              <span className="text-[11px] font-medium text-neutral-500">
+                Customize the button label (e.g. &ldquo;{currentSection.defaultCtaText}&rdquo;) &amp; products shown when customers click it
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1.5">Button Name / Label</label>
+                <input
+                  type="text"
+                  value={currentSectionData.ctaText ?? ''}
+                  onChange={(e) => handleTextChange(currentSection.id, 'ctaText', e.target.value)}
+                  placeholder={currentSection.defaultCtaText}
+                  className="w-full px-4 py-2.5 rounded-xl border border-neutral-200 text-xs text-neutral-800 bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1.5">Products / Page Shown When Tapped</label>
+                <select
+                  value={currentSectionData.ctaResultType || 'default'}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    handleTextChange(currentSection.id, 'ctaResultType', nextType);
+                    if (nextType === 'filter' && !String(currentSectionData.ctaLink || '').startsWith('/shop')) {
+                      handleTextChange(currentSection.id, 'ctaLink', '/shop');
+                    }
+                  }}
+                  className="w-full px-4 py-2.5 rounded-xl border border-neutral-200 text-xs text-neutral-800 bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all font-medium"
+                >
+                  <option value="default">Default Smart Results (with automatic in-stock fallback)</option>
+                  <option value="in_stock">All In-Stock Products (/shop?inStock=true)</option>
+                  <option value="trending">Trending &amp; Featured + In-Stock Fallback (/shop?tag=trending)</option>
+                  <option value="newest">Fresh / Newest Arrivals (/shop?sort=newest)</option>
+                  <option value="filter">Custom Shop Filter Combination (/shop?...)</option>
+                  {currentSection.type === 'products' && (
+                    <option value="custom_products">Hand-Picked Custom Product List (exact collection)</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            {/* Custom Filter Builder UI */}
+            {currentSectionData.ctaResultType === 'filter' && (() => {
+              const parsedFilters = parseCtaFilterLink(currentSectionData.ctaLink || '/shop');
+              return (
+                <div className="bg-white rounded-2xl p-4 border border-neutral-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-neutral-700 uppercase tracking-wider">Custom Filter Builder</span>
+                    <span className="text-[11px] font-mono text-primary bg-primary/5 px-2 py-0.5 rounded-md">
+                      {currentSectionData.ctaLink || '/shop'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-600 mb-1">Department</label>
+                      <select
+                        value={parsedFilters.gender}
+                        onChange={(e) => handleCtaFilterChange(currentSection.id, 'gender', e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-neutral-200 text-xs font-medium text-neutral-800"
+                      >
+                        <option value="">All Departments</option>
+                        <option value="women">Women</option>
+                        <option value="men">Men</option>
+                        <option value="kids">Kids</option>
+                        <option value="unisex">Unisex</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-600 mb-1">Category</label>
+                      <select
+                        value={parsedFilters.category}
+                        onChange={(e) => handleCtaFilterChange(currentSection.id, 'category', e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-neutral-200 text-xs font-medium text-neutral-800"
+                      >
+                        <option value="">All Categories</option>
+                        {allCategories.map((cat) => (
+                          <option key={cat._id} value={cat.slug || cat._id}>
+                            {cat.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-600 mb-1">Sort Order</label>
+                      <select
+                        value={parsedFilters.sort}
+                        onChange={(e) => handleCtaFilterChange(currentSection.id, 'sort', e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-neutral-200 text-xs font-medium text-neutral-800"
+                      >
+                        <option value="">Default (Newest)</option>
+                        <option value="newest">Newest Drops</option>
+                        <option value="popular">Most Popular / Views</option>
+                        <option value="price_asc">Price: Low to High</option>
+                        <option value="price_desc">Price: High to Low</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-600 mb-1">Tag Keyword (optional)</label>
+                      <input
+                        type="text"
+                        value={parsedFilters.tag}
+                        onChange={(e) => handleCtaFilterChange(currentSection.id, 'tag', e.target.value)}
+                        placeholder="e.g. trending, festive"
+                        className="w-full px-3 py-2 rounded-lg border border-neutral-200 text-xs font-medium text-neutral-800"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-neutral-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={parsedFilters.inStock}
+                        onChange={(e) => handleCtaFilterChange(currentSection.id, 'inStock', e.target.checked)}
+                        className="rounded border-neutral-300 text-primary focus:ring-primary"
+                      />
+                      Show Only In-Stock Products
+                    </label>
+                    <div className="flex items-center gap-2 flex-1 sm:max-w-sm">
+                      <span className="text-[11px] font-bold text-neutral-500 shrink-0">Direct Path:</span>
+                      <input
+                        type="text"
+                        value={currentSectionData.ctaLink || '/shop'}
+                        onChange={(e) => handleTextChange(currentSection.id, 'ctaLink', e.target.value)}
+                        placeholder="/shop?inStock=true"
+                        className="w-full px-3 py-1.5 rounded-lg border border-neutral-200 text-[11px] font-mono text-neutral-800"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Custom Product List Selector for Button Tap */}
+            {currentSection.type === 'products' && currentSectionData.ctaResultType === 'custom_products' && (() => {
+              const ctaIds = (currentSectionData.ctaProductIds || []).map(String);
+              const ctaIdSet = new Set(ctaIds);
+              const ctaSearchLower = ctaProdSearchTerm.trim().toLowerCase();
+              const availableCtaProducts = allProducts.filter((p) => {
+                if (!ctaSearchLower) return true;
+                const matchesTitle = (p.title || '').toLowerCase().includes(ctaSearchLower);
+                const matchesTag = Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(ctaSearchLower));
+                return matchesTitle || matchesTag;
+              });
+
+              return (
+                <div className="bg-white rounded-2xl p-4 border border-neutral-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-neutral-800">
+                        Custom Button Products ({ctaIds.length}/50 selected)
+                      </span>
+                      <p className="text-[11px] text-neutral-500">
+                        Customers tapping &ldquo;{currentSectionData.ctaText || currentSection.defaultCtaText}&rdquo; will see these exact products in this order.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {Array.isArray(currentSectionData.selectedProductIds) && currentSectionData.selectedProductIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleTextChange(currentSection.id, 'ctaProductIds', [...currentSectionData.selectedProductIds])
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold transition-colors cursor-pointer"
+                        >
+                          Copy Section&apos;s {currentSectionData.selectedProductIds.length} Products
+                        </button>
+                      )}
+                      {ctaIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleTextChange(currentSection.id, 'ctaProductIds', [])}
+                          className="px-3 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 text-[11px] font-bold transition-colors cursor-pointer"
+                        >
+                          Clear All
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Selected Chips with Order Controls */}
+                  {ctaIds.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
+                      {ctaIds.map((pid, idx) => {
+                        const prod = productMap.get(pid);
+                        const thumb = getImageUrl(prod?.images?.[0] || prod?.image, PRODUCT_FALLBACK_1);
+                        return (
+                          <div
+                            key={pid}
+                            className="flex items-center gap-2.5 p-2 rounded-xl border border-neutral-200 bg-neutral-50/70"
+                          >
+                            <span className="text-[10px] font-black text-primary w-5 text-center shrink-0">#{idx + 1}</span>
+                            <img src={thumb} alt={prod?.title || 'Product'} className="w-9 h-11 object-cover rounded-lg shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[11px] font-bold text-neutral-800 truncate">{prod?.title || 'Loading product...'}</p>
+                              <p className="text-[10px] text-neutral-500">
+                                {prod ? formatPrice(prod.salePrice || prod.price) : pid.slice(-6)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => handleMoveCtaProduct(currentSection.id, idx, 'up')}
+                                className="p-1 text-neutral-500 hover:text-neutral-900 disabled:opacity-30 cursor-pointer"
+                                title="Move earlier"
+                              >
+                                <HiOutlineArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === ctaIds.length - 1}
+                                onClick={() => handleMoveCtaProduct(currentSection.id, idx, 'down')}
+                                className="p-1 text-neutral-500 hover:text-neutral-900 disabled:opacity-30 cursor-pointer"
+                                title="Move later"
+                              >
+                                <HiOutlineArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCtaProduct(currentSection.id, pid)}
+                                className="p-1 text-red-500 hover:text-red-700 cursor-pointer"
+                                title="Remove"
+                              >
+                                <HiOutlineX className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Quick Product Picker Search */}
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <HiOutlineSearch className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={ctaProdSearchTerm}
+                        onChange={(e) => {
+                          setCtaProdSearchTerm(e.target.value);
+                          handleProductSearch(e.target.value);
+                        }}
+                        placeholder="Search products to add to button results..."
+                        className="w-full pl-9 pr-4 py-2 rounded-xl border border-neutral-200 text-xs text-neutral-800 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
+                      {availableCtaProducts.slice(0, 30).map((prod) => {
+                        const isSelected = ctaIdSet.has(String(prod._id));
+                        const thumb = getImageUrl(prod.images?.[0] || prod.image, PRODUCT_FALLBACK_1);
+                        return (
+                          <button
+                            key={prod._id}
+                            type="button"
+                            onClick={() => handleToggleCtaProduct(currentSection.id, prod._id)}
+                            className={`flex items-center gap-2.5 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                              isSelected
+                                ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                                : 'border-neutral-200 hover:border-neutral-300 bg-white'
+                            }`}
+                          >
+                            <img src={thumb} alt={prod.title} className="w-9 h-11 object-cover rounded-lg shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[11px] font-bold text-neutral-800 truncate">{prod.title}</p>
+                              <p className="text-[10px] text-neutral-500">
+                                {formatPrice(prod.salePrice || prod.price)} · {prod.stock > 0 ? `${prod.stock} in stock` : 'Out of stock'}
+                              </p>
+                            </div>
+                            <span
+                              className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                                isSelected ? 'bg-primary text-white' : 'bg-neutral-100 text-neutral-500'
+                              }`}
+                            >
+                              {isSelected ? <HiOutlineCheck className="w-3.5 h-3.5" /> : <HiOutlinePlus className="w-3.5 h-3.5" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
 

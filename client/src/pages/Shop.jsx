@@ -29,6 +29,8 @@ const Shop = () => {
   const inStockOnly = searchParams.get('inStock') === 'true';
   const searchQuery = searchParams.get('search') || '';
   const selectedTag = searchParams.get('tag') || '';
+  const selectedCollection = searchParams.get('collection') || '';
+  const collectionTitleParam = searchParams.get('title') || '';
   const selectedSort = searchParams.get('sort') || 'newest';
   const minPrice = searchParams.get('minPrice') || '';
   const maxPrice = searchParams.get('maxPrice') || '';
@@ -38,6 +40,8 @@ const Shop = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [totalProducts, setTotalProducts] = useState(0);
   const [hiddenDepartments, setHiddenDepartments] = useState([]);
+  const [smartFallbackNotice, setSmartFallbackNotice] = useState(false);
+  const [collectionHeading, setCollectionHeading] = useState('');
 
   // Load categories, tree, and store settings
   useEffect(() => {
@@ -91,6 +95,7 @@ const Shop = () => {
     inStockOnly,
     searchQuery,
     selectedTag,
+    selectedCollection,
     selectedSort,
     minPrice,
     maxPrice
@@ -108,6 +113,7 @@ const Shop = () => {
       if (inStockOnly) params.append('inStock', 'true');
       if (searchQuery) params.append('search', searchQuery);
       if (selectedTag) params.append('tag', selectedTag);
+      if (selectedCollection) params.append('collection', selectedCollection);
       if (selectedSort) params.append('sort', selectedSort);
       if (minPrice) params.append('minPrice', minPrice);
       if (maxPrice) params.append('maxPrice', maxPrice);
@@ -121,6 +127,8 @@ const Shop = () => {
         setProducts(cached.products);
         setTotalPages(cached.totalPages);
         setTotalProducts(cached.totalProducts);
+        setSmartFallbackNotice(Boolean(cached.smartFallback));
+        setCollectionHeading(cached.collectionTitle || '');
         setHasMore(cached.totalPages > 1);
         setLoading(false);
       } else if (page === 1) {
@@ -138,6 +146,8 @@ const Shop = () => {
 
           setTotalPages(totalP);
           setTotalProducts(totalCount);
+          setSmartFallbackNotice(Boolean(res.data.smartFallback));
+          setCollectionHeading(res.data.collectionTitle || '');
           setHasMore(page < totalP);
 
           if (page === 1) {
@@ -146,6 +156,8 @@ const Shop = () => {
               products: fetchedItems,
               totalPages: totalP,
               totalProducts: totalCount,
+              smartFallback: Boolean(res.data.smartFallback),
+              collectionTitle: res.data.collectionTitle || '',
               timestamp: Date.now()
             });
             if (shopCache.size > 60) {
@@ -182,6 +194,7 @@ const Shop = () => {
     inStockOnly,
     searchQuery,
     selectedTag,
+    selectedCollection,
     selectedSort,
     minPrice,
     maxPrice,
@@ -236,6 +249,7 @@ const Shop = () => {
     inStockOnly ||
     Boolean(searchQuery) ||
     Boolean(selectedTag) ||
+    Boolean(selectedCollection) ||
     Boolean(minPrice) ||
     Boolean(maxPrice);
 
@@ -294,6 +308,7 @@ const Shop = () => {
     inStockOnly,
     searchQuery,
     selectedTag,
+    selectedCollection,
     minPrice,
     maxPrice
   ]);
@@ -351,7 +366,9 @@ const Shop = () => {
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
               <h1 className="font-serif text-3xl sm:text-4xl font-bold text-neutral-900">
-                {selectedSubcategory
+                {collectionTitleParam || collectionHeading
+                  ? collectionTitleParam || collectionHeading
+                  : selectedSubcategory
                   ? categories.find((c) => c.slug === selectedSubcategory)?.name || 'Dresses'
                   : selectedCategory
                   ? activeCatObj?.name || 'Dresses'
@@ -363,10 +380,21 @@ const Shop = () => {
                   ? "Kids' Collection"
                   : searchQuery
                   ? `Search: "${searchQuery}"`
+                  : selectedTag === 'trending'
+                  ? 'Trending & Featured Dresses'
+                  : selectedTag === 'new-arrival'
+                  ? 'New Arrivals'
+                  : inStockOnly
+                  ? 'In-Stock Dresses Ready to Ship'
                   : 'All Dresses & Collections'}
               </h1>
               <p className="text-sm text-neutral-500 mt-1">
                 Showing {totalProducts} hand-selected designs
+                {smartFallbackNotice && (
+                  <span className="ml-2 inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                    Popular &amp; In-Stock Picks
+                  </span>
+                )}
               </p>
             </div>
 
@@ -732,6 +760,22 @@ const Shop = () => {
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-accent-100 text-primary font-semibold">
                     Collection: {selectedTag}
                     <button onClick={() => updateParam('tag', '')}><HiOutlineX className="w-3.5 h-3.5" /></button>
+                  </span>
+                )}
+                {selectedCollection && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 text-primary font-semibold">
+                    {collectionTitleParam || collectionHeading || 'Curated View'}
+                    <button
+                      onClick={() => {
+                        const newParams = new URLSearchParams(searchParams);
+                        newParams.delete('collection');
+                        newParams.delete('title');
+                        setPage(1);
+                        setSearchParams(newParams);
+                      }}
+                    >
+                      <HiOutlineX className="w-3.5 h-3.5" />
+                    </button>
                   </span>
                 )}
                 <button

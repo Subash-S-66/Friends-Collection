@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Product = require('../models/Product');
 const Category = require('../models/Category');
+const Settings = require('../models/Settings');
 const { uploadAndProcessImage, deleteMultipleCloudinaryImages } = require('../config/cloudinary');
 const { getHiddenDepartments, getExcludedCategoryIds } = require('../utils/settingsHelper');
 const { escapeRegex, parsePagination, sanitizeHttpUrl } = require('../utils/securityHelpers');
@@ -57,9 +58,10 @@ const sanitizeVariant = (v, imagesList, hasSizes = true) => {
 exports.getProducts = async (req, res, next) => {
   try {
     const hiddenDepartments = await getHiddenDepartments();
-    const { category, subcategory, gender, search, sort, minPrice, maxPrice, inStock, color, size, tag } = req.query;
+    const { category, subcategory, gender, search, sort, minPrice, maxPrice, inStock, color, size, tag, collection } = req.query;
     const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 12, maxLimit: 100 });
     const query = { isActive: true };
+    const andConditions = [];
 
     // Gender filter (women, men, unisex, kids)
     if (gender && gender !== 'all') {
@@ -139,12 +141,14 @@ exports.getProducts = async (req, res, next) => {
     if (trimmedSearch) {
       const escaped = escapeRegex(trimmedSearch);
       const regex = new RegExp(escaped, 'i');
-      query.$or = [
-        { title: regex },
-        { tags: regex },
-        { colors: regex },
-        { description: regex }
-      ];
+      andConditions.push({
+        $or: [
+          { title: regex },
+          { tags: regex },
+          { colors: regex },
+          { description: regex }
+        ]
+      });
     }
 
     // Price range
@@ -154,9 +158,52 @@ exports.getProducts = async (req, res, next) => {
       if (maxPrice) query.price.$lte = Number(maxPrice);
     }
 
-    // Tag filter
-    if (tag) {
-      query.tags = { $in: [tag] };
+    // Preserve base filter query before tag/collection constraints for smart trending fallback
+    const baseFilterQuery = { ...query };
+
+    // Optional curated button collection from Admin Homepage Curation (?collection=trendingSection|newArrivalsSection)
+    const rawCollection = typeof collection === 'string' ? collection.trim() : '';
+    const collectionKey =
+      rawCollection === 'new-arrivals' || rawCollection === 'newArrivalsSection'
+        ? 'newArrivalsSection'
+        : rawCollection === 'trending' || rawCollection === 'trendingSection'
+        ? 'trendingSection'
+        : '';
+
+    let curatedOrderIds = null;
+    let collectionTitle = '';
+    if (collectionKey) {
+      const curationDoc = await Settings.findOne({ key: 'homepageCuration' }).lean();
+      const secCfg = curationDoc?.value?.[collectionKey];
+      collectionTitle = secCfg?.ctaText || secCfg?.title || '';
+      const rawIds =
+        Array.isArray(secCfg?.ctaProductIds) && secCfg.ctaProductIds.length > 0
+          ? secCfg.ctaProductIds
+          : secCfg?.ctaResultType === 'custom_products' && Array.isArray(secCfg?.selectedProductIds)
+          ? secCfg.selectedProductIds
+          : [];
+      const validIds = rawIds.map((id) => String(id)).filter((id) => mongoose.isValidObjectId(id));
+      if (validIds.length > 0) {
+        curatedOrderIds = validIds;
+        query._id = { $in: validIds };
+      }
+    }
+
+    // Tag filter ("trending" includes featured items as well as trending tags)
+    const cleanTag = typeof tag === 'string' ? tag.trim() : '';
+    const isTrendingQuery = cleanTag.toLowerCase() === 'trending';
+    if (cleanTag) {
+      if (isTrendingQuery) {
+        andConditions.push({
+          $or: [{ tags: { $in: ['trending', 'Trending'] } }, { isFeatured: true }]
+        });
+      } else {
+        query.tags = { $in: [cleanTag] };
+      }
+    }
+
+    if (andConditions.length > 0) {
+      query.$and = andConditions;
     }
 
     // Sort
@@ -166,17 +213,33 @@ exports.getProducts = async (req, res, next) => {
     else if (sort === 'popular') sortOption = { views: -1 };
     else if (sort === 'newest') sortOption = { createdAt: -1 };
 
-    let [total, products] = await Promise.all([
-      Product.countDocuments(query),
-      Product.find(query)
+    let total = 0;
+    let products = [];
+    let smartFallback = false;
+
+    if (curatedOrderIds && (!sort || sort === 'newest' || sort === 'relevance')) {
+      const matchedCurated = await Product.find(query)
         .select('-description')
         .populate('category', 'name slug gender')
         .populate('subcategory', 'name slug')
-        .sort(sortOption)
-        .skip(skip)
-        .limit(limit)
-        .lean()
-    ]);
+        .lean();
+      const mapById = new Map(matchedCurated.map((p) => [String(p._id), p]));
+      const ordered = curatedOrderIds.map((id) => mapById.get(id)).filter(Boolean);
+      total = ordered.length;
+      products = ordered.slice(skip, skip + limit);
+    } else {
+      [total, products] = await Promise.all([
+        Product.countDocuments(query),
+        Product.find(query)
+          .select('-description')
+          .populate('category', 'name slug gender')
+          .populate('subcategory', 'name slug')
+          .sort(sortOption)
+          .skip(skip)
+          .limit(limit)
+          .lean()
+      ]);
+    }
 
     let fuzzyMatched = false;
     if (total === 0 && trimmedSearch.length >= 2) {
@@ -193,7 +256,7 @@ exports.getProducts = async (req, res, next) => {
           size: size || '',
           minPrice: minPrice ? Number(minPrice) : null,
           maxPrice: maxPrice ? Number(maxPrice) : null,
-          tag: tag || ''
+          tag: cleanTag || ''
         },
         sort: sort || 'relevance',
         skip,
@@ -206,11 +269,66 @@ exports.getProducts = async (req, res, next) => {
       }
     }
 
+    // Smart Fallback: Never leave "View All Trending" (or curated collections) blank when untagged/unfeatured.
+    // Fall back to in-stock products (sorted by popularity/newest), then all visible store items.
+    if (total === 0 && !trimmedSearch && (isTrendingQuery || Boolean(collectionKey))) {
+      const inStockFallback = { ...baseFilterQuery, stock: { $gt: 0 } };
+      [total, products] = await Promise.all([
+        Product.countDocuments(inStockFallback),
+        Product.find(inStockFallback)
+          .select('-description')
+          .populate('category', 'name slug gender')
+          .populate('subcategory', 'name slug')
+          .sort({ views: -1, createdAt: -1 })
+          .skip(skip)
+          .limit(limit)
+          .lean()
+      ]);
+
+      if (total === 0) {
+        [total, products] = await Promise.all([
+          Product.countDocuments(baseFilterQuery),
+          Product.find(baseFilterQuery)
+            .select('-description')
+            .populate('category', 'name slug gender')
+            .populate('subcategory', 'name slug')
+            .sort({ views: -1, createdAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean()
+        ]);
+      }
+
+      if (total === 0 && (baseFilterQuery.category || baseFilterQuery.gender)) {
+        const storeWideInStock = {
+          isActive: true,
+          stock: { $gt: 0 },
+          ...(hiddenDepartments.length > 0 ? { gender: { $nin: hiddenDepartments } } : {}),
+          ...(excludedCatIds.length > 0 ? { category: { $nin: excludedCatIds }, subcategory: { $nin: excludedCatIds } } : {})
+        };
+        [total, products] = await Promise.all([
+          Product.countDocuments(storeWideInStock),
+          Product.find(storeWideInStock)
+            .select('-description')
+            .populate('category', 'name slug gender')
+            .populate('subcategory', 'name slug')
+            .sort({ views: -1, createdAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean()
+        ]);
+      }
+
+      if (total > 0) smartFallback = true;
+    }
+
     res.json({
       products,
       page,
       pages: Math.ceil(total / limit),
       total,
+      ...(collectionTitle ? { collectionTitle } : {}),
+      ...(smartFallback ? { smartFallback: true } : {}),
       ...(fuzzyMatched ? { fuzzyMatched: true } : {})
     });
   } catch (error) {

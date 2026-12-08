@@ -17,7 +17,35 @@ import {
 import { FaWhatsapp } from 'react-icons/fa';
 import API from '../utils/api';
 import ProductCard from '../components/ProductCard';
-import { getImageUrl, handleImageError } from '../utils/formatters';
+import { getImageUrl, handleImageError, sanitizeSafeUrl } from '../utils/formatters';
+
+function resolveSectionCta(sectionId, secCfg, defaultText, defaultLink) {
+  const label = (secCfg?.ctaText || '').trim() || defaultText;
+  const rType = secCfg?.ctaResultType || 'default';
+  if (rType === 'custom_products') {
+    const hasCustomList =
+      (Array.isArray(secCfg?.ctaProductIds) && secCfg.ctaProductIds.length > 0) ||
+      (secCfg?.mode === 'custom' && Array.isArray(secCfg?.selectedProductIds) && secCfg.selectedProductIds.length > 0);
+    if (hasCustomList) {
+      return {
+        label,
+        link: `/shop?collection=${encodeURIComponent(sectionId)}&title=${encodeURIComponent(label)}`
+      };
+    }
+  } else if (rType === 'in_stock') {
+    return { label, link: '/shop?inStock=true&sort=popular' };
+  } else if (rType === 'trending') {
+    return { label, link: '/shop?tag=trending' };
+  } else if (rType === 'newest') {
+    return { label, link: '/shop?sort=newest' };
+  } else if (rType === 'filter') {
+    const cleanLink = sanitizeSafeUrl(secCfg?.ctaLink || '', { allowRelative: true });
+    if (cleanLink && cleanLink.startsWith('/')) {
+      return { label, link: cleanLink };
+    }
+  }
+  return { label, link: defaultLink };
+}
 
 // Lightweight on-scroll section loader: only mounts child DOM tree when user scrolls within 300px of it
 const LazySection = ({ children, minHeight = '320px', rootMargin = '300px' }) => {
@@ -913,17 +941,25 @@ const Home = () => {
               </div>
             )}
 
-            {!loading && rootCategories.length > displayedCategories.length && (
-              <div className="text-center mt-8 sm:mt-10">
-                <Link
-                  to={selectedGender === 'all' ? '/shop' : `/shop?gender=${selectedGender}`}
-                  className="inline-flex items-center gap-2 px-6 sm:px-8 py-3 rounded-full bg-white hover:bg-neutral-50 text-neutral-800 text-xs sm:text-sm font-semibold border border-neutral-200 shadow-xs hover:shadow-md transition-all transform hover:-translate-y-0.5"
-                >
-                  <span>Explore All Categories in Boutique</span>
-                  <HiOutlineArrowRight className="w-4 h-4 text-accent" />
-                </Link>
-              </div>
-            )}
+            {!loading && rootCategories.length > displayedCategories.length && (() => {
+              const catCta = resolveSectionCta(
+                'categoriesSection',
+                settings?.homepageCuration?.categoriesSection,
+                'Explore All Categories in Boutique',
+                selectedGender === 'all' ? '/shop' : `/shop?gender=${selectedGender}`
+              );
+              return (
+                <div className="text-center mt-8 sm:mt-10">
+                  <Link
+                    to={catCta.link}
+                    className="inline-flex items-center gap-2 px-6 sm:px-8 py-3 rounded-full bg-white hover:bg-neutral-50 text-neutral-800 text-xs sm:text-sm font-semibold border border-neutral-200 shadow-xs hover:shadow-md transition-all transform hover:-translate-y-0.5"
+                  >
+                    <span>{catCta.label}</span>
+                    <HiOutlineArrowRight className="w-4 h-4 text-accent" />
+                  </Link>
+                </div>
+              );
+            })()}
           </section>
         </LazySection>
       )}
@@ -942,13 +978,23 @@ const Home = () => {
                     {settings?.homepageCuration?.trendingSection?.title || 'Trending This Season'}
                   </h2>
                 </div>
-                <Link
-                  to="/shop?tag=trending"
-                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-primary hover:text-accent-700 transition-colors"
-                >
-                  <span>View All Trending</span>
-                  <HiOutlineArrowRight className="w-4 h-4" />
-                </Link>
+                {(() => {
+                  const trendCta = resolveSectionCta(
+                    'trendingSection',
+                    settings?.homepageCuration?.trendingSection,
+                    'View All Trending',
+                    '/shop?tag=trending'
+                  );
+                  return (
+                    <Link
+                      to={trendCta.link}
+                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-primary hover:text-accent-700 transition-colors shrink-0"
+                    >
+                      <span>{trendCta.label}</span>
+                      <HiOutlineArrowRight className="w-4 h-4" />
+                    </Link>
+                  );
+                })()}
               </div>
 
               {loading ? (
@@ -996,13 +1042,23 @@ const Home = () => {
                   {settings?.homepageCuration?.newArrivalsSection?.title || 'New Arrivals'}
                 </h2>
               </div>
-              <Link
-                to="/shop?sort=newest"
-                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-primary hover:text-accent-700 transition-colors"
-              >
-                <span>Explore All Fresh In</span>
-                <HiOutlineArrowRight className="w-4 h-4" />
-              </Link>
+              {(() => {
+                const freshCta = resolveSectionCta(
+                  'newArrivalsSection',
+                  settings?.homepageCuration?.newArrivalsSection,
+                  'Explore All Fresh In',
+                  '/shop?sort=newest'
+                );
+                return (
+                  <Link
+                    to={freshCta.link}
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-primary hover:text-accent-700 transition-colors shrink-0"
+                  >
+                    <span>{freshCta.label}</span>
+                    <HiOutlineArrowRight className="w-4 h-4" />
+                  </Link>
+                );
+              })()}
             </div>
 
             {loading ? (

@@ -771,3 +771,89 @@ test('DB, IDOR, Invoice PDF, ReDoS & Settings Security Checks', async () => {
   }
   assert.equal(await NotificationSubscription.findOne({ product: zeroAllDress._id, 'variant.size': 'S' }), null);
 });
+
+test('15. Trending Tag In-Stock Fallback & Custom Section CTA Collection', async () => {
+  const Settings = require('../models/Settings');
+  const cat = await Category.findOne({ gender: 'women' });
+  assert.ok(cat);
+
+  // Ensure no pre-existing product has trending tag or isFeatured=true so fallback is deterministic
+  await Product.updateMany({}, { $pull: { tags: { $in: ['trending', 'Trending'] } }, $set: { isFeatured: false } });
+  // Trigger cache flush via admin settings update
+  await ctx.request('/api/settings/admin/homepageCuration', {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: {
+      value: {
+        trendingSection: { mode: 'default', ctaResultType: 'default', ctaProductIds: [] }
+      }
+    }
+  });
+
+  // 1) Zero trending tags & zero featured -> automatic smart fallback returns in-stock active products
+  const fallbackRes = await ctx.request('/api/products?tag=trending');
+  assert.equal(fallbackRes.status, 200);
+  assert.equal(fallbackRes.json.smartFallback, true);
+  assert.ok(Array.isArray(fallbackRes.json.products) && fallbackRes.json.products.length > 0);
+  assert.ok(fallbackRes.json.products.every((p) => p.stock > 0));
+
+  // 2) Create two products and configure custom CTA collection order for trendingSection
+  const itemA = await Product.create({
+    title: 'CTA Item Alpha Dress',
+    slug: `cta-item-alpha-${Date.now()}`,
+    description: 'Alpha dress for CTA test',
+    price: 2299,
+    images: ['https://example.com/alpha.jpg'],
+    category: cat._id,
+    gender: 'women',
+    stock: 4,
+    variants: [{ size: 'M', color: 'Black', stock: 4 }],
+    isFeatured: true,
+    isActive: true
+  });
+
+  const itemB = await Product.create({
+    title: 'CTA Item Beta Saree',
+    slug: `cta-item-beta-${Date.now()}`,
+    description: 'Beta saree for CTA test',
+    price: 3499,
+    images: ['https://example.com/beta.jpg'],
+    category: cat._id,
+    gender: 'women',
+    stock: 6,
+    variants: [{ size: 'Free Size', color: 'Gold', stock: 6 }],
+    isActive: true
+  });
+
+  const saveCurationRes = await ctx.request('/api/settings/admin/homepageCuration', {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: {
+      value: {
+        trendingSection: {
+          mode: 'default',
+          ctaText: 'Shop Picks',
+          ctaResultType: 'custom_products',
+          ctaProductIds: [String(itemB._id), String(itemA._id)]
+        }
+      }
+    }
+  });
+  assert.equal(saveCurationRes.status, 200);
+
+  // Featured product matches tag=trending directly without needing empty fallback
+  const featuredRes = await ctx.request('/api/products?tag=trending');
+  assert.equal(featuredRes.status, 200);
+  assert.ok(featuredRes.json.products.some((p) => String(p._id) === String(itemA._id)));
+
+  // Collection endpoint preserves exact configured CTA product order: [itemB, itemA]
+  const collectionRes = await ctx.request('/api/products?collection=trendingSection');
+  assert.equal(collectionRes.status, 200);
+  assert.equal(collectionRes.json.products.length, 2);
+  assert.equal(String(collectionRes.json.products[0]._id), String(itemB._id));
+  assert.equal(String(collectionRes.json.products[1]._id), String(itemA._id));
+
+  // Verify persisted setting contains ctaText & ctaProductIds
+  const savedDoc = await Settings.findOne({ key: 'homepageCuration' }).lean();
+  assert.equal(savedDoc?.value?.trendingSection?.ctaText, 'Shop Picks');
+});
