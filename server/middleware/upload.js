@@ -4,9 +4,25 @@ const sharp = require('sharp');
 
 const storage = multer.memoryStorage();
 
-const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
-const ALLOWED_SHARP_FORMATS = new Set(['jpeg', 'png', 'webp', 'gif']);
+const ALLOWED_EXTENSIONS = new Set([
+  '.jpg', '.jpeg', '.jpe', '.jfif',
+  '.png', '.webp', '.gif',
+  '.avif', '.heic', '.heif',
+  '.tif', '.tiff'
+]);
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg', 'image/jpg', 'image/pjpeg',
+  'image/png', 'image/webp', 'image/gif',
+  'image/avif', 'image/heic', 'image/heif',
+  'image/tiff', 'image/x-tiff'
+]);
+const ALLOWED_SHARP_FORMATS = new Set(['jpeg', 'png', 'webp', 'gif', 'heif', 'avif', 'tiff']);
+const AUTO_CONVERT_FORMATS = new Set(['heif', 'avif', 'tiff']);
+const AUTO_CONVERT_EXTS = new Set(['.avif', '.heic', '.heif', '.tif', '.tiff']);
+const ISO_BMFF_BRANDS = new Set([
+  'avif', 'avis', 'heic', 'heix', 'hevc', 'hevx',
+  'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'
+]);
 
 /**
  * Checks raw buffer magic bytes so disguised scripts/SVGs/executables cannot bypass MIME checks.
@@ -38,6 +54,20 @@ const hasValidImageMagicBytes = (buffer) => {
   ) {
     return true;
   }
+  // TIFF: II*\0 (little-endian) or MM\0* (big-endian)
+  if (
+    (buffer[0] === 0x49 && buffer[1] === 0x49 && buffer[2] === 0x2a && buffer[3] === 0x00) ||
+    (buffer[0] === 0x4d && buffer[1] === 0x4d && buffer[2] === 0x00 && buffer[3] === 0x2a)
+  ) {
+    return true;
+  }
+  // AVIF / HEIC / HEIF (ISO BMFF 'ftyp' box at offset 4 with known image major brand at offset 8)
+  if (
+    buffer.subarray(4, 8).toString('ascii') === 'ftyp' &&
+    ISO_BMFF_BRANDS.has(buffer.subarray(8, 12).toString('ascii').toLowerCase())
+  ) {
+    return true;
+  }
   return false;
 };
 
@@ -47,7 +77,7 @@ const fileFilter = (req, file, cb) => {
 
   // Explicitly block SVG and non-raster types to prevent stored XSS
   if (!ALLOWED_EXTENSIONS.has(ext) || !ALLOWED_MIME_TYPES.has(mimetype)) {
-    return cb(new Error('Only raster image files (JPG, PNG, WebP, GIF) are allowed.'));
+    return cb(new Error('Only raster image files (JPG, PNG, WebP, GIF, AVIF, HEIC, HEIF, TIFF) are allowed.'));
   }
   cb(null, true);
 };
@@ -82,7 +112,7 @@ const validateUploadedImages = async (req, res, next) => {
     for (const file of files) {
       if (!hasValidImageMagicBytes(file.buffer)) {
         return res.status(400).json({
-          message: 'Invalid image file signature. Only authentic JPG, PNG, WebP, or GIF images are allowed.'
+          message: 'Invalid image file signature. Only authentic raster images (JPG, PNG, WebP, GIF, AVIF, HEIC, TIFF) are allowed.'
         });
       }
       const meta = await sharp(file.buffer, { limitInputPixels: 100_000_000 }).metadata();
@@ -91,6 +121,24 @@ const validateUploadedImages = async (req, res, next) => {
       }
       if ((meta.width || 0) > 10000 || (meta.height || 0) > 10000) {
         return res.status(400).json({ message: 'Image dimensions exceed maximum allowed resolution (10000px).' });
+      }
+
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      if (AUTO_CONVERT_FORMATS.has(meta.format) || AUTO_CONVERT_EXTS.has(ext)) {
+        try {
+          const converted = await sharp(file.buffer, { limitInputPixels: 100_000_000 })
+            .rotate()
+            .webp({ quality: 92 })
+            .toBuffer();
+          file.buffer = converted;
+          file.size = converted.length;
+          file.mimetype = 'image/webp';
+          file.originalname = `${path.basename(file.originalname || 'image', ext) || 'image'}.webp`;
+        } catch {
+          return res.status(400).json({
+            message: 'Could not decode this HEIC/AVIF/TIFF image variant. Please save as JPG, PNG, or WebP and retry.'
+          });
+        }
       }
     }
     return next();

@@ -137,7 +137,7 @@ const InvoiceSettingsManager = () => {
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      toast.error('Please upload a valid image file (PNG, JPG, WEBP, SVG)');
+      toast.error('Please upload a valid image file (PNG, JPG, WebP, GIF, AVIF, HEIC)');
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
@@ -656,7 +656,7 @@ const InvoiceSettingsManager = () => {
                       <span>{invoiceForm.signatureImage ? 'Change Image' : 'Upload Signature'}</span>
                       <input
                         type="file"
-                        accept="image/png,image/jpeg,image/webp"
+                        accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/heic,image/heif,image/tiff"
                         className="hidden"
                         onChange={handleSignatureFileSelect}
                       />
